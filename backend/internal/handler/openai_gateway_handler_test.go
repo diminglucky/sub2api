@@ -174,6 +174,34 @@ func TestOpenAIResponsesRequiredCapability(t *testing.T) {
 	}
 }
 
+func TestOpenAIModelToolCallsRequireResponses(t *testing.T) {
+	tests := []struct {
+		name     string
+		model    string
+		body     string
+		platform string
+		want     bool
+	}{
+		{name: "gpt 6.1 sol tools", model: "gpt-6.1-sol", body: `{"tools":[{"type":"function","name":"lookup"}]}`, platform: service.PlatformOpenAI, want: true},
+		{name: "gpt 6.1 terra legacy functions", model: "gpt-6.1-terra", body: `{"functions":[{"name":"lookup"}]}`, platform: service.PlatformOpenAI, want: true},
+		{name: "no tools", model: "gpt-6.1-sol", body: `{"input":"hello"}`, platform: service.PlatformOpenAI},
+		{name: "other model", model: "gpt-6-sol", body: `{"tools":[{"type":"function","name":"lookup"}]}`, platform: service.PlatformOpenAI},
+		{name: "other platform", model: "gpt-6.1-sol", body: `{"tools":[{"type":"function","name":"lookup"}]}`, platform: service.PlatformGrok},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			requiresResponses := openAIModelToolCallsRequireResponses(tt.model, []byte(tt.body), tt.platform)
+			require.Equal(t, tt.want, requiresResponses)
+			capability := openAIResponsesRequiredCapabilityForRequest(false, requiresResponses, tt.platform)
+			wantCapability := service.OpenAIEndpointCapabilityChatCompletions
+			if tt.want {
+				wantCapability = service.OpenAIEndpointCapabilityResponses
+			}
+			require.Equal(t, wantCapability, capability)
+		})
+	}
+}
+
 func TestResolveOpenAIMessagesMetadataSession_DoesNotDerivePromptCacheKey(t *testing.T) {
 	body := []byte(`{"model":"claude-sonnet-4-5","metadata":{"user_id":"claude-code-session"},"messages":[{"role":"user","content":"hello"}]}`)
 
@@ -1132,6 +1160,26 @@ func TestOpenAIResponsesWebSocket_FirstMessageTimeoutUsesConfig(t *testing.T) {
 	}, time.Second, 10*time.Millisecond)
 }
 
+func TestOpenAIResponsesWebSocket_AnnouncesClientReadLimit(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	h := newOpenAIHandlerForPreviousResponseIDValidation(t, nil)
+	h.cfg = &config.Config{}
+	h.cfg.Gateway.OpenAIWS.ClientReadLimitBytes = 96 * 1024 * 1024
+	h.cfg.Gateway.OpenAIWS.ClientFirstMessageTimeoutSeconds = 1
+	wsServer := newOpenAIWSHandlerTestServer(t, h, middleware.AuthSubject{UserID: 1, Concurrency: 1})
+	defer wsServer.Close()
+
+	dialCtx, cancelDial := context.WithTimeout(context.Background(), 3*time.Second)
+	clientConn, resp, err := coderws.Dial(dialCtx, "ws"+strings.TrimPrefix(wsServer.URL, "http")+"/openai/v1/responses", nil)
+	cancelDial()
+	require.NoError(t, err)
+	defer func() { _ = clientConn.CloseNow() }()
+
+	require.NotNil(t, resp)
+	require.Equal(t, "100663296", resp.Header.Get("x-codex-websocket-max-message-bytes"))
+}
+
 func TestOpenAIResponsesWebSocket_IngressLeaseReleasedOnEarlyReturn(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	cache := &concurrencyCacheMock{
@@ -1362,6 +1410,14 @@ func (r *contentModerationHandlerTestRepo) CleanupExpiredLogs(ctx context.Contex
 
 func (r *contentModerationHandlerTestRepo) UpdateLogEmailSent(ctx context.Context, id int64, sent bool) error {
 	return nil
+}
+
+func (r *contentModerationHandlerTestRepo) SearchModerationAccounts(context.Context, service.ContentModerationAccountSearchFilter) ([]service.ContentModerationExcludedAccount, error) {
+	return []service.ContentModerationExcludedAccount{}, nil
+}
+
+func (r *contentModerationHandlerTestRepo) ListModerationAccountsByIDs(context.Context, []int64) ([]service.ContentModerationExcludedAccount, error) {
+	return []service.ContentModerationExcludedAccount{}, nil
 }
 
 func TestOpenAIResponsesWebSocket_ContentModerationBlocksFirstFrame(t *testing.T) {

@@ -84,6 +84,7 @@ describe('AppSidebar subscription feature flag', () => {
 describe('AppSidebar image studio entry', () => {
   it('adds Image Studio to the user navigation', () => {
     expect(componentSource).toMatch(/path: '\/image-studio'[^\n]*label: t\('nav\.imageStudio'\)/)
+  })
 })
 
 describe('AppSidebar MCP entry', () => {

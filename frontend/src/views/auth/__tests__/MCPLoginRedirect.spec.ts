@@ -19,7 +19,8 @@ vi.mock('vue-i18n', () => ({
 }))
 vi.mock('@/stores', () => ({
   useAuthStore: () => ({ login, loginWithPasskey: vi.fn(), login2FA: vi.fn(), setToken: vi.fn() }),
-  useAppStore: () => ({ showError: vi.fn(), showSuccess: vi.fn(), showWarning: vi.fn(), cachedPublicSettings: {}, publicSettingsLoaded: true })
+  useAppStore: () => ({
+    fetchPublicSettings: vi.fn().mockResolvedValue(undefined), showError: vi.fn(), showSuccess: vi.fn(), showWarning: vi.fn(), cachedPublicSettings: {}, publicSettingsLoaded: true })
 }))
 vi.mock('@/api/client', () => ({ apiClient: { post: vi.fn() } }))
 vi.mock('@/api/auth', async () => {

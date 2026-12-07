@@ -77,8 +77,8 @@ func openaiResponsesProbePayload(modelID string) []byte {
 //
 // 工具能力探测必须用上游真实存在的模型——用占位模型(DefaultTestModel)打第三方
 // 上游只会拿到 400 model-not-found,无从判定工具能力。优先取账号 model_mapping
-// 的上游模型(值),其中优先通用 GPT 文本模型,同类按字典序取首个具体(非通配符)
-// 模型以保证可复现;无映射时回退
+// 的上游模型(值);若映射包含 GPT-6.1 Sol/Terra,先用该模型验证 Responses 工具能力，
+// 否则优先通用 GPT 文本模型。同类按字典序取首个具体(非通配符)模型以保证可复现；无映射时回退
 // DefaultTestModel(适配 OpenAI 官方 APIKey 账号)。
 func selectResponsesProbeModel(account *Account) string {
 	mapping := account.GetModelMapping()
@@ -94,6 +94,14 @@ func selectResponsesProbeModel(account *Account) string {
 		return openai.DefaultTestModel
 	}
 	sort.Strings(candidates)
+	// Prefer the models whose tool calls are Responses-only when they are
+	// explicitly configured. A different GPT model can have different tool
+	// support, so probing it must not disable GPT-6.1 routing for this account.
+	for _, candidate := range candidates {
+		if openai.RequiresResponsesForToolCalls(candidate) {
+			return candidate
+		}
+	}
 	// Prefer a general text model over auxiliary entries such as
 	// codex-auto-review or image-only models, which cannot prove tool support.
 	for _, candidate := range candidates {
@@ -107,7 +115,8 @@ func selectResponsesProbeModel(account *Account) string {
 // ProbeOpenAIAPIKeyResponsesSupport 探测 OpenAI APIKey 账号上游是否支持
 // /v1/responses 端点，并将结果持久化到 accounts.extra.openai_responses_supported。
 //
-// 调用时机：账号创建/更新后，且仅当 platform=openai && type=apikey 时。
+// 调用时机：账号创建/更新后，且仅当 platform=openai / 国产供应商 / ollama_cloud
+// && type=apikey 时。
 //
 // 探测策略（参见包文档 internal/pkg/openai_compat）：
 //   - 上游 404 / 405 → 端点不存在,写 false
@@ -116,6 +125,8 @@ func selectResponsesProbeModel(account *Account) string {
 //   - 其他非 2xx（401/422/400/5xx 等）→ 端点存在但无法判定工具能力,保守写 true
 //   - 网络层失败（连接错误、超时）→ 不写标记，保持 unknown
 //     （后续请求仍按"现状即证据"默认走 Responses）
+//
+// 例外：国产供应商与 ollama_cloud 不走网络探测，直接按协议落标（见分支内注释）。
 //
 // 该方法是幂等的：重复调用会以最新探测结果覆盖标记。
 //
@@ -136,17 +147,39 @@ func (s *AccountTestService) ProbeOpenAIAPIKeyResponsesSupport(ctx context.Conte
 		// 例外：deepseek / kimi 的固定 responses 和 adaptive 账号使用官方原生
 		// Responses 端点，落标 force_responses；其余协议显式重置为 auto，避免
 		// 切换后残留强制模式。
+		// ollama_cloud 与 CN 分支同款：C31 落地后 ollama 有原生 Responses 端点
+		// （/v1/responses，non-stateful），adaptive / responses 协议直接落标
+		// force_responses，无需网络探测（探测的 2xx/404 判定对它无意义）；
+		// 显式 chat_completions 锁 CC，重置为 auto 防残留强制模式。
+		// 落标失败必须结构化告警（openai_responses_probe_marker_persist_failed）：
+		// 静默吞掉会让旧 marker 残留且无任何可观测信号，与运维预期相悖。
 		if account.UsesNativeCNResponses() {
-			_ = s.accountRepo.UpdateExtra(ctx, account.ID, map[string]any{
+			if err := s.accountRepo.UpdateExtra(ctx, account.ID, map[string]any{
 				openai_compat.ExtraKeyResponsesMode:      string(openai_compat.ResponsesSupportModeForceResponses),
 				openai_compat.ExtraKeyResponsesSupported: true,
-			})
+			}); err != nil {
+				slog.Warn("openai_responses_probe_marker_persist_failed",
+					"account_id", account.ID,
+					"account_name", account.Name,
+					"platform", account.Platform,
+					"responses_mode", string(openai_compat.ResponsesSupportModeForceResponses),
+					"err", err,
+				)
+			}
 			return
 		}
-		_ = s.accountRepo.UpdateExtra(ctx, account.ID, map[string]any{
+		if err := s.accountRepo.UpdateExtra(ctx, account.ID, map[string]any{
 			openai_compat.ExtraKeyResponsesMode:      string(openai_compat.ResponsesSupportModeAuto),
 			openai_compat.ExtraKeyResponsesSupported: false,
-		})
+		}); err != nil {
+			slog.Warn("openai_responses_probe_marker_persist_failed",
+				"account_id", account.ID,
+				"account_name", account.Name,
+				"platform", account.Platform,
+				"responses_mode", string(openai_compat.ResponsesSupportModeAuto),
+				"err", err,
+			)
+		}
 		return
 	}
 	if account.Platform != PlatformOpenAI {
@@ -192,7 +225,7 @@ func (s *AccountTestService) ProbeOpenAIAPIKeyResponsesSupport(ctx context.Conte
 	applyOpenAICodexProbeHeaders(req.Header)
 
 	// 账号级请求头覆写：能力探测与真实转发保持一致的最终头
-	account.ApplyHeaderOverrides(req.Header)
+	account.ApplyHeaderOverrides(req.Context(), req.Header)
 
 	proxyURL := ""
 	if account.ProxyID != nil && account.Proxy != nil {
