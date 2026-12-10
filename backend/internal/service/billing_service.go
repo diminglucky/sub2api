@@ -945,6 +945,12 @@ func (s *BillingService) initFallbackPricing() {
 
 	// ---- MiniMax M 系列 ----
 	// Source: https://platform.minimax.io/docs/guides/pricing-paygo
+	s.fallbackPrices["minimax-m4"] = &ModelPricing{
+		InputPricePerToken:     0.80e-6,
+		OutputPricePerToken:    3.10e-6,
+		CacheReadPricePerToken: 0.05e-6,
+	}
+
 	// 注意：MiniMax M3 在 >512K context 时价格翻倍，本兜底采用 ≤512K 标准 tier（保守口径，对用户有利）。
 	// 如需支持长上下文 multiplier，可后续参考 GPT-5.4 模式扩展 LongContextXxx 字段。
 	s.fallbackPrices["minimax-m3"] = &ModelPricing{
@@ -1411,7 +1417,10 @@ func (s *BillingService) getFallbackPricing(model string) *ModelPricing {
 		return s.fallbackPrices["kimi-k2"]
 	}
 
-	// MiniMax M 系列（M3 / M2.7 / M2.5 / M2.1 / M2；含 highspeed 变体）
+	// MiniMax M 系列（M4 / M3 / M2.7 / M2.5 / M2.1 / M2；含 highspeed 变体）
+	if lastOpenAIModelSegment(modelLower) == "minimax-m4" {
+		return s.fallbackPrices["minimax-m4"]
+	}
 	if strings.Contains(modelLower, "minimax-m3") {
 		return s.fallbackPrices["minimax-m3"]
 	}
@@ -1955,33 +1964,36 @@ func (s *BillingService) calculateTokenCost(resolved *ResolvedPricing, input Cos
 	// 内部已强制过）；分组/渠道自定义定价保留运营者配置，不强制覆盖官方价。
 	pricing = s.applyModelSpecificPricingPolicyEx(input.Model, pricing, resolved.Source == PricingSourceLiteLLM, pricingAt)
 
-	// DeepSeek 模型默认价卡按官方峰谷口径调整：高峰时段（01:00–04:00 与
-	// 06:00–10:00 UTC，仅工作日；北京时间周末全天低谷）按 2× 低谷价计费。
-	// 仅作用于默认价卡（Source=LiteLLM，无分组/渠道自定义定价）——分组/渠道
-	// 自定义定价及 override_file 显式覆盖的字段不叠加。先克隆再乘，避免污染共享价卡。
-	if resolved.Source == PricingSourceLiteLLM && isDeepSeekModel(input.Model) {
-		if mult := deepseekPeakMultiplierAt(pricingAt); mult > 1 {
-			cloned := *pricing
-			if !cloned.priceOverrides.input {
-				cloned.InputPricePerToken *= mult
-			}
-			if !cloned.priceOverrides.output {
-				cloned.OutputPricePerToken *= mult
-			}
-			if !cloned.priceOverrides.cacheRead {
-				cloned.CacheReadPricePerToken *= mult
-			}
-			pricing = &cloned
-		}
-	}
+	// DeepSeek peak/off-peak is applied once below after the base breakdown is
+	// computed. This covers LiteLLM/fallback and group custom pricing uniformly,
+	// while avoiding a second multiplication when a channel already carries its
+	// own time_pricing schedule.
 
 	// 官方长上下文阶梯仅在无区间定价时应用（区间定价已包含上下文分层）。
 	applyLongCtx := len(resolved.Intervals) == 0 && contextTierPricingEnabled && !input.DisableModelLongContextPricing
 
 	breakdown := s.computeTokenBreakdown(pricing, input.Tokens, input.RateMultiplier, input.ServiceTier, applyLongCtx)
-	applyCostBreakdownMultiplier(breakdown, resolvedChannelTimeMultiplier(resolved, input.PricingAt))
+	applyCostBreakdownMultiplier(breakdown, effectiveBillingTimeMultiplier(resolved, input.Model, pricingAt))
 	applyCostBreakdownMultiplier(breakdown, reasoningEffortBillingMultiplier(input.ReasoningEffort, pricing.ReasoningEffortMultipliers))
 	return breakdown, nil
+}
+
+// effectiveBillingTimeMultiplier applies at most one time-of-day multiplier.
+// DeepSeek's official peak schedule is the fallback when the resolved source has
+// no active channel time rule. A channel schedule with a non-1 multiplier wins,
+// preventing official peak and channel time pricing from stacking to 4x.
+func effectiveBillingTimeMultiplier(resolved *ResolvedPricing, model string, at time.Time) float64 {
+	channelMultiplier := resolvedChannelTimeMultiplier(resolved, at)
+	if channelMultiplier <= 0 {
+		channelMultiplier = 1
+	}
+	if !isDeepSeekModel(model) {
+		return channelMultiplier
+	}
+	if officialMultiplier := deepseekPeakMultiplierAt(at); officialMultiplier > 1 && channelMultiplier == 1 {
+		return officialMultiplier
+	}
+	return channelMultiplier
 }
 
 // computeTokenBreakdown 是 token 计费的核心逻辑，由 calculateTokenCost 和 calculateCostInternal 共用。
@@ -2205,7 +2217,12 @@ func (s *BillingService) calculatePerRequestCost(resolved *ResolvedPricing, inpu
 		unitPrice = resolved.DefaultPerRequestPrice
 	}
 
-	totalCost := unitPrice * units
+	pricingAt := input.PricingAt
+	if pricingAt.IsZero() {
+		pricingAt = timezone.Now()
+	}
+	timeMultiplier := effectiveBillingTimeMultiplier(resolved, input.Model, pricingAt)
+	totalCost := unitPrice * units * timeMultiplier
 	actualCost := totalCost * input.RateMultiplier
 
 	return &CostBreakdown{
@@ -2276,7 +2293,7 @@ func (s *BillingService) applyModelSpecificPricingPolicyEx(model string, pricing
 	// 其余 deepseek-*（含已停服的 chat/reasoner 与未知型号）统一归 flash 档。
 	// 官方后续保留了 Pro 服务及其计费方式，Pro 不按日期切换成 Flash 价。
 	// 高峰时段倍率不在本函数处理，由 calculateTokenCost 按 deepseekPeakMultiplierAt
-	// 对默认价卡另行叠加（分组/渠道自定义定价不叠加）。
+	// 通过统一的时间倍率处理，确保任何定价来源都只叠加一次。
 	if forceDeepSeekRates && isDeepSeekModel(model) {
 		cloned := *pricing
 		inputPrice, outputPrice, cacheReadPrice := deepseekFlashOffPeakInputPrice, deepseekFlashOffPeakOutputPrice, deepseekFlashOffPeakCacheRead

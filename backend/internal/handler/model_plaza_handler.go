@@ -1,7 +1,14 @@
 package handler
 
 import (
+	"context"
+	"errors"
 	"log/slog"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
@@ -18,9 +25,11 @@ import (
 //   - 登录：非专属分组 + user_allowed_groups 授权或持有有效订阅的专属分组；
 //     若该用户开启了公开分组限制，则公开分组同样需要落在授权集合内。
 type ModelPlazaHandler struct {
-	plazaService   *service.ModelPlazaService
-	apiKeyService  *service.APIKeyService
-	settingService *service.SettingService
+	plazaService     *service.ModelPlazaService
+	apiKeyService    *service.APIKeyService
+	settingService   *service.SettingService
+	monitorService   *service.ChannelMonitorV2Service
+	performanceCache sync.Map // cache key -> modelPlazaPerformanceCacheEntry
 }
 
 // NewModelPlazaHandler 创建模型广场 handler。
@@ -28,16 +37,19 @@ func NewModelPlazaHandler(
 	plazaService *service.ModelPlazaService,
 	apiKeyService *service.APIKeyService,
 	settingService *service.SettingService,
+	monitorService *service.ChannelMonitorV2Service,
 ) *ModelPlazaHandler {
 	return &ModelPlazaHandler{
 		plazaService:   plazaService,
 		apiKeyService:  apiKeyService,
 		settingService: settingService,
+		monitorService: monitorService,
 	}
 }
 
-// modelPlazaOfficialPricing 官方参考价（USD per token，与计费目录同源）。
+// modelPlazaOfficialPricing 官方参考价（数值按 USD 归一，Currency 表示供应商原生报价币种）。
 type modelPlazaOfficialPricing struct {
+	Currency           string   `json:"currency"`
 	InputPrice         *float64 `json:"input_price"`
 	OutputPrice        *float64 `json:"output_price"`
 	CacheWritePrice    *float64 `json:"cache_write_price"`
@@ -102,8 +114,222 @@ type modelPlazaGroup struct {
 
 // modelPlazaResponse 广场页响应。
 type modelPlazaResponse struct {
-	Description string            `json:"description"`
-	Groups      []modelPlazaGroup `json:"groups"`
+	Description  string              `json:"description"`
+	USDToCNYRate float64             `json:"usd_to_cny_rate"`
+	Models       []modelPlazaSummary `json:"models"`
+	Groups       []modelPlazaGroup   `json:"groups"`
+}
+
+// modelPlazaSummary is the model-first projection consumed by the plaza cards.
+// Pricing remains in Groups so existing clients and the detail drawer retain the
+// full group-level billing contract.
+type modelPlazaSummary struct {
+	Name               string                       `json:"name"`
+	Platform           string                       `json:"platform"`
+	GroupIDs           []int64                      `json:"group_ids"`
+	Performance        *modelPlazaPerformance       `json:"performance"`
+	PerformanceByGroup []modelPlazaGroupPerformance `json:"performance_by_group,omitempty"`
+}
+
+type modelPlazaGroupPerformance struct {
+	GroupID             int64                        `json:"group_id"`
+	Window              string                       `json:"window"`
+	SuccessRate         float64                      `json:"success_rate"`
+	TTFTP50Ms           *int64                       `json:"ttft_p50_ms"`
+	DurationP50Ms       *int64                       `json:"duration_p50_ms"`
+	AvgTPS              *float64                     `json:"avg_tps,omitempty"`
+	RecentSuccessSeries []modelPlazaSuccessRatePoint `json:"recent_success_series,omitempty"`
+}
+
+type modelPlazaPerformance struct {
+	Window              string                       `json:"window"`
+	SuccessRate         float64                      `json:"success_rate"`
+	TTFTP50Ms           *int64                       `json:"ttft_p50_ms"`
+	DurationP50Ms       *int64                       `json:"duration_p50_ms"`
+	AvgTPS              *float64                     `json:"avg_tps,omitempty"`
+	RecentSuccessSeries []modelPlazaSuccessRatePoint `json:"recent_success_series,omitempty"`
+}
+
+type modelPlazaSuccessRatePoint struct {
+	BucketStart time.Time `json:"bucket_start"`
+	SuccessRate *float64  `json:"success_rate"`
+}
+
+type modelPlazaPerformanceCacheEntry struct {
+	expiresAt time.Time
+	rows      []service.ChannelMonitorV2UserModelRow
+}
+
+const (
+	modelPlazaPerformanceWindow24h = "24h"
+	modelPlazaPerformanceWindow7d  = "7d"
+	modelPlazaPerformanceWindow30d = "30d"
+	modelPlazaPerformanceCacheTTL  = 60 * time.Second
+)
+
+func normalizeModelPlazaPerformanceWindow(raw string) string {
+	switch strings.TrimSpace(raw) {
+	case modelPlazaPerformanceWindow7d:
+		return modelPlazaPerformanceWindow7d
+	case modelPlazaPerformanceWindow30d:
+		return modelPlazaPerformanceWindow30d
+	default:
+		return modelPlazaPerformanceWindow24h
+	}
+}
+
+func modelPlazaVisibleGroupIDs(groups []modelPlazaGroup) []int64 {
+	ids := make([]int64, 0, len(groups))
+	for i := range groups {
+		if groups[i].ID > 0 {
+			ids = append(ids, groups[i].ID)
+		}
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	return ids
+}
+
+func (h *ModelPlazaHandler) userModelPerformance(ctx context.Context, groups []modelPlazaGroup, window string) []service.ChannelMonitorV2UserModelRow {
+	if h == nil || h.monitorService == nil {
+		return nil
+	}
+	groupIDs := modelPlazaVisibleGroupIDs(groups)
+	if len(groupIDs) == 0 {
+		return nil
+	}
+	parts := make([]string, 0, len(groupIDs))
+	for _, id := range groupIDs {
+		parts = append(parts, strconv.FormatInt(id, 10))
+	}
+	cacheKey := window + ":" + strings.Join(parts, ",")
+	if raw, ok := h.performanceCache.Load(cacheKey); ok {
+		if entry, ok := raw.(modelPlazaPerformanceCacheEntry); ok && time.Now().Before(entry.expiresAt) {
+			return entry.rows
+		}
+	}
+	filter, err := h.monitorService.ParseFilter(window, nil, nil, groupIDs)
+	if err != nil {
+		slog.Warn("model_plaza_performance_filter_failed", "error", err, "window", window)
+		return nil
+	}
+	// Use hourly rollups for every plaza window. Coarse 12h/1d rollups skip
+	// the current incomplete bucket, which would hide fresh user traffic from
+	// the 7d/30d views. Hourly user rollups are retained for 30 days and keep
+	// the query incremental without reading raw usage_logs.
+	filter.Bucket = time.Hour
+	filter.RestrictGroups = true
+	filter.AllowedGroupIDs = groupIDs
+	rows, err := h.monitorService.UserModels(ctx, filter)
+	if err != nil {
+		if !errors.Is(err, service.ErrChannelMonitorDisabled) {
+			slog.Warn("model_plaza_performance_failed", "error", err, "window", window)
+		}
+		rows = nil
+	}
+	h.performanceCache.Store(cacheKey, modelPlazaPerformanceCacheEntry{
+		expiresAt: time.Now().Add(modelPlazaPerformanceCacheTTL),
+		rows:      rows,
+	})
+	return rows
+}
+
+func buildModelPlazaSummaries(
+	groups []modelPlazaGroup,
+	performance []service.ChannelMonitorV2UserModelRow,
+	window string,
+) []modelPlazaSummary {
+	performanceByModel := make(map[string]service.ChannelMonitorV2UserModelRow, len(performance))
+	for i := range performance {
+		row := performance[i]
+		performanceByModel[modelPlazaModelKey(row.Platform, row.Model)] = row
+	}
+	type item struct {
+		summary modelPlazaSummary
+		seen    map[int64]struct{}
+	}
+	byModel := make(map[string]*item)
+	order := make([]string, 0)
+	for i := range groups {
+		group := &groups[i]
+		for j := range group.Models {
+			model := &group.Models[j]
+			key := modelPlazaModelKey(model.Platform, model.Name)
+			current := byModel[key]
+			if current == nil {
+				current = &item{
+					summary: modelPlazaSummary{Name: model.Name, Platform: model.Platform},
+					seen:    make(map[int64]struct{}),
+				}
+				byModel[key] = current
+				order = append(order, key)
+			}
+			if group.ID > 0 {
+				if _, ok := current.seen[group.ID]; !ok {
+					current.seen[group.ID] = struct{}{}
+					current.summary.GroupIDs = append(current.summary.GroupIDs, group.ID)
+				}
+			}
+		}
+	}
+	out := make([]modelPlazaSummary, 0, len(order))
+	for _, key := range order {
+		summary := byModel[key].summary
+		sort.Slice(summary.GroupIDs, func(i, j int) bool { return summary.GroupIDs[i] < summary.GroupIDs[j] })
+		if row, ok := performanceByModel[key]; ok {
+			if row.Metrics.TTFT.P50Ms != nil || row.Metrics.Duration.P50Ms != nil || row.Metrics.SuccessRate > 0 || row.AvgTPS != nil || len(row.RecentSuccessSeries) > 0 {
+				summary.Performance = plazaPerformanceFromUserRow(row, window)
+			}
+			if len(row.GroupMetrics) > 0 {
+				summary.PerformanceByGroup = make([]modelPlazaGroupPerformance, 0, len(row.GroupMetrics))
+				for _, groupRow := range row.GroupMetrics {
+					groupSummaryRow := service.ChannelMonitorV2UserModelRow{
+						Platform:            row.Platform,
+						Model:               row.Model,
+						Metrics:             groupRow.Metrics,
+						AvgTPS:              groupRow.AvgTPS,
+						RecentSuccessSeries: groupRow.RecentSuccessSeries,
+					}
+					perf := plazaPerformanceFromUserRow(groupSummaryRow, window)
+					summary.PerformanceByGroup = append(summary.PerformanceByGroup, modelPlazaGroupPerformance{
+						GroupID:             groupRow.GroupID,
+						Window:              perf.Window,
+						SuccessRate:         perf.SuccessRate,
+						TTFTP50Ms:           perf.TTFTP50Ms,
+						DurationP50Ms:       perf.DurationP50Ms,
+						AvgTPS:              perf.AvgTPS,
+						RecentSuccessSeries: perf.RecentSuccessSeries,
+					})
+				}
+			}
+		}
+		out = append(out, summary)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Platform != out[j].Platform {
+			return out[i].Platform < out[j].Platform
+		}
+		return strings.ToLower(out[i].Name) < strings.ToLower(out[j].Name)
+	})
+	return out
+}
+
+func plazaPerformanceFromUserRow(row service.ChannelMonitorV2UserModelRow, window string) *modelPlazaPerformance {
+	series := make([]modelPlazaSuccessRatePoint, 0, len(row.RecentSuccessSeries))
+	for _, point := range row.RecentSuccessSeries {
+		series = append(series, modelPlazaSuccessRatePoint{BucketStart: point.BucketStart, SuccessRate: point.SuccessRate})
+	}
+	return &modelPlazaPerformance{
+		Window:              window,
+		SuccessRate:         row.Metrics.SuccessRate,
+		TTFTP50Ms:           row.Metrics.TTFT.P50Ms,
+		DurationP50Ms:       row.Metrics.Duration.P50Ms,
+		AvgTPS:              row.AvgTPS,
+		RecentSuccessSeries: series,
+	}
+}
+
+func modelPlazaModelKey(platform, model string) string {
+	return strings.ToLower(strings.TrimSpace(platform)) + "\x00" + strings.ToLower(strings.TrimSpace(model))
 }
 
 // Get 返回模型广场数据。
@@ -156,9 +382,13 @@ func (h *ModelPlazaHandler) Get(c *gin.Context) {
 	// 追加而非覆盖：CORS 中间件已为具体来源写入 Vary: Origin。
 	c.Writer.Header().Add("Vary", "Accept-Language")
 	out := toLocalizedModelPlazaGroups(visible, userRates, c.GetHeader("Accept-Language"))
+	window := normalizeModelPlazaPerformanceWindow(c.Query("performance_window"))
+	performance := h.userModelPerformance(c.Request.Context(), out, window)
 	response.Success(c, modelPlazaResponse{
-		Description: rt.Description,
-		Groups:      out,
+		Description:  rt.Description,
+		USDToCNYRate: rt.USDToCNYRate,
+		Models:       buildModelPlazaSummaries(out, performance, window),
+		Groups:       out,
 	})
 }
 
@@ -258,6 +488,7 @@ func toModelPlazaOfficialPricing(p *service.PlazaOfficialPricing) *modelPlazaOff
 		return nil
 	}
 	return &modelPlazaOfficialPricing{
+		Currency:           p.Currency,
 		InputPrice:         p.InputPrice,
 		OutputPrice:        p.OutputPrice,
 		CacheWritePrice:    p.CacheWritePrice,

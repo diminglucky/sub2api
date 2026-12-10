@@ -34,3 +34,35 @@ export const KEY_GROUP_PROVIDER_ICONS: Record<KeyGroupProvider, GroupPlatform[]>
   domestic: ['deepseek', 'kimi'],
   other: ['gemini', 'grok']
 }
+
+export interface KeyGroupSortableOption {
+  label: string
+  platform: GroupPlatform
+  rate: number
+  userRate?: number | null
+}
+
+function finiteRate(value: number | null | undefined, fallback = Number.POSITIVE_INFINITY): number {
+  return value != null && Number.isFinite(value) ? value : fallback
+}
+
+/**
+ * Group options by provider/platform, then sort each group by the effective
+ * user rate (custom user rate when present, otherwise the group default).
+ */
+export function sortKeyGroupOptions<T extends KeyGroupSortableOption>(options: T[]): T[] {
+  const providerRank = new Map<KeyGroupProvider, number>(
+    KEY_GROUP_PROVIDERS.map((provider, index) => [provider, index]),
+  )
+  return [...options].sort((a, b) => {
+    const providerDelta =
+      (providerRank.get(getKeyGroupProvider(a.platform)) ?? KEY_GROUP_PROVIDERS.length) -
+      (providerRank.get(getKeyGroupProvider(b.platform)) ?? KEY_GROUP_PROVIDERS.length)
+    if (providerDelta !== 0) return providerDelta
+
+    const platformDelta = a.platform.localeCompare(b.platform)
+    if (platformDelta !== 0) return platformDelta
+
+    return finiteRate(a.userRate, finiteRate(a.rate)) - finiteRate(b.userRate, finiteRate(b.rate))
+  })
+}

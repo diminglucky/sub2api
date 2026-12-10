@@ -343,7 +343,7 @@ func TestEmailQueueAnnouncementBatchContinuesAfterRecipientFailure(t *testing.T)
 	NewNotificationEmailService(repo, emailSvc)
 	repo.values[notificationEmailPreferenceKey(NotificationEmailEventAnnouncementPublished, "unsubscribed@example.com")] = "unsubscribed"
 	queue := &EmailQueueService{emailService: emailSvc}
-	processed, failed, err := queue.sendAnnouncementRecipients(
+	sent, skipped, failed, err := queue.sendAnnouncementRecipients(
 		42,
 		"batch-1",
 		[]string{
@@ -357,7 +357,8 @@ func TestEmailQueueAnnouncementBatchContinuesAfterRecipientFailure(t *testing.T)
 	)
 
 	require.Equal(t, []string{"first@example.com", "failed@example.com", "last@example.com"}, recipients)
-	require.Equal(t, 3, processed)
+	require.Equal(t, 2, sent)
+	require.Equal(t, 1, skipped)
 	require.Equal(t, 1, failed)
 	require.Error(t, err)
 }

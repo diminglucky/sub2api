@@ -6,6 +6,8 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/mail"
+	"net/url"
 	"reflect"
 	"strconv"
 	"strings"
@@ -49,6 +51,15 @@ type UpdateSettingsRequest struct {
 	SMTPFrom     string `json:"smtp_from_email"`
 	SMTPFromName string `json:"smtp_from_name"`
 	SMTPUseTLS   bool   `json:"smtp_use_tls"`
+
+	EmailDeliveryProvider        string `json:"email_delivery_provider"`
+	EmailKGBaseURL               string `json:"email_kg_base_url"`
+	EmailKGAPIKey                string `json:"email_kg_api_key"`
+	EmailKGFrom                  string `json:"email_kg_from"`
+	EmailKGFromName              string `json:"email_kg_from_name"`
+	EmailKGRequestTimeoutSeconds int    `json:"email_kg_request_timeout_seconds"`
+	EmailKGPollIntervalSeconds   int    `json:"email_kg_poll_interval_seconds"`
+	EmailKGDailyRecipientLimit   int    `json:"email_kg_daily_recipient_limit"`
 
 	// 地区访问限制（网页拦截）
 	RegionBlockEnabled          bool     `json:"region_block_enabled"`
@@ -630,6 +641,90 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	req.SMTPPassword = strings.TrimSpace(req.SMTPPassword)
 	req.SMTPFrom = strings.TrimSpace(req.SMTPFrom)
 	req.SMTPFromName = strings.TrimSpace(req.SMTPFromName)
+
+	emailDeliveryProvider := previousSettings.EmailDeliveryProvider
+	if _, sent := sentFields["email_delivery_provider"]; sent {
+		emailDeliveryProvider = strings.ToLower(strings.TrimSpace(req.EmailDeliveryProvider))
+	}
+	if emailDeliveryProvider == "" {
+		emailDeliveryProvider = service.AnnouncementEmailDeliveryProviderSMTP
+	}
+	req.EmailDeliveryProvider = emailDeliveryProvider
+	req.EmailKGBaseURL = strings.TrimRight(strings.TrimSpace(req.EmailKGBaseURL), "/")
+	req.EmailKGAPIKey = strings.TrimSpace(req.EmailKGAPIKey)
+	req.EmailKGFrom = strings.TrimSpace(req.EmailKGFrom)
+	req.EmailKGFromName = strings.TrimSpace(req.EmailKGFromName)
+	if _, sent := sentFields["email_kg_base_url"]; !sent {
+		req.EmailKGBaseURL = previousSettings.EmailKGBaseURL
+	}
+	if req.EmailKGAPIKey == "" {
+		req.EmailKGAPIKey = previousSettings.EmailKGAPIKey
+	}
+	if _, sent := sentFields["email_kg_from"]; !sent {
+		req.EmailKGFrom = previousSettings.EmailKGFrom
+	}
+	if _, sent := sentFields["email_kg_from_name"]; !sent {
+		req.EmailKGFromName = previousSettings.EmailKGFromName
+	}
+	if _, sent := sentFields["email_kg_request_timeout_seconds"]; !sent || req.EmailKGRequestTimeoutSeconds <= 0 {
+		req.EmailKGRequestTimeoutSeconds = previousSettings.EmailKGRequestTimeoutSeconds
+	}
+	if req.EmailKGRequestTimeoutSeconds <= 0 {
+		req.EmailKGRequestTimeoutSeconds = 30
+	}
+	if _, sent := sentFields["email_kg_poll_interval_seconds"]; !sent || req.EmailKGPollIntervalSeconds <= 0 {
+		req.EmailKGPollIntervalSeconds = previousSettings.EmailKGPollIntervalSeconds
+	}
+	if req.EmailKGPollIntervalSeconds <= 0 {
+		req.EmailKGPollIntervalSeconds = 30
+	}
+	if _, sent := sentFields["email_kg_daily_recipient_limit"]; !sent {
+		req.EmailKGDailyRecipientLimit = previousSettings.EmailKGDailyRecipientLimit
+	}
+	switch emailDeliveryProvider {
+	case service.AnnouncementEmailDeliveryProviderSMTP:
+	case service.AnnouncementEmailDeliveryProviderKG:
+		if req.EmailKGBaseURL == "" {
+			response.BadRequest(c, "KG Base URL is required when KG delivery is enabled")
+			return
+		}
+		parsed, err := url.Parse(req.EmailKGBaseURL)
+		if err != nil || parsed.Host == "" || (parsed.Scheme != "https" && parsed.Scheme != "http") {
+			response.BadRequest(c, "KG Base URL must be an absolute HTTP(S) URL")
+			return
+		}
+		if parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+			response.BadRequest(c, "KG Base URL must not contain credentials, a query, or a fragment")
+			return
+		}
+		if parsed.Scheme == "http" && parsed.Hostname() != "localhost" && parsed.Hostname() != "127.0.0.1" && parsed.Hostname() != "::1" {
+			response.BadRequest(c, "KG Base URL must use HTTPS outside localhost")
+			return
+		}
+		if req.EmailKGAPIKey == "" || !strings.HasPrefix(req.EmailKGAPIKey, "ekapp_") {
+			response.BadRequest(c, "KG API key must be configured and begin with ekapp_")
+			return
+		}
+		if _, err := mail.ParseAddress(req.EmailKGFrom); err != nil {
+			response.BadRequest(c, "KG From email must be a valid email address")
+			return
+		}
+		if req.EmailKGRequestTimeoutSeconds < 1 || req.EmailKGRequestTimeoutSeconds > 300 {
+			response.BadRequest(c, "KG request timeout must be between 1 and 300 seconds")
+			return
+		}
+		if req.EmailKGPollIntervalSeconds < 5 || req.EmailKGPollIntervalSeconds > 3600 {
+			response.BadRequest(c, "KG poll interval must be between 5 and 3600 seconds")
+			return
+		}
+		if req.EmailKGDailyRecipientLimit < 0 {
+			response.BadRequest(c, "KG daily recipient limit must be non-negative")
+			return
+		}
+	default:
+		response.BadRequest(c, "email_delivery_provider must be smtp or kg")
+		return
+	}
 	req.TencentCaptchaAppID = strings.TrimSpace(req.TencentCaptchaAppID)
 	req.TencentCaptchaAppSecretKey = strings.TrimSpace(req.TencentCaptchaAppSecretKey)
 	req.TencentCaptchaCloudSecretID = strings.TrimSpace(req.TencentCaptchaCloudSecretID)
@@ -1565,6 +1660,15 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		SMTPFrom:                            req.SMTPFrom,
 		SMTPFromName:                        req.SMTPFromName,
 		SMTPUseTLS:                          req.SMTPUseTLS,
+		EmailDeliveryProvider:               req.EmailDeliveryProvider,
+		EmailKGBaseURL:                      req.EmailKGBaseURL,
+		EmailKGAPIKey:                       req.EmailKGAPIKey,
+		EmailKGAPIKeyConfigured:             req.EmailKGAPIKey != "",
+		EmailKGFrom:                         req.EmailKGFrom,
+		EmailKGFromName:                     req.EmailKGFromName,
+		EmailKGRequestTimeoutSeconds:        req.EmailKGRequestTimeoutSeconds,
+		EmailKGPollIntervalSeconds:          req.EmailKGPollIntervalSeconds,
+		EmailKGDailyRecipientLimit:          req.EmailKGDailyRecipientLimit,
 		RegionBlockEnabled:                  req.RegionBlockEnabled,
 		RegionBlockBlockedCountries:         req.RegionBlockBlockedCountries,
 		RegionBlockHosts:                    req.RegionBlockHosts,
@@ -2240,6 +2344,14 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		SMTPFrom:                                               updatedSettings.SMTPFrom,
 		SMTPFromName:                                           updatedSettings.SMTPFromName,
 		SMTPUseTLS:                                             updatedSettings.SMTPUseTLS,
+		EmailDeliveryProvider:                                  updatedSettings.EmailDeliveryProvider,
+		EmailKGBaseURL:                                         updatedSettings.EmailKGBaseURL,
+		EmailKGAPIKeyConfigured:                                updatedSettings.EmailKGAPIKeyConfigured,
+		EmailKGFrom:                                            updatedSettings.EmailKGFrom,
+		EmailKGFromName:                                        updatedSettings.EmailKGFromName,
+		EmailKGRequestTimeoutSeconds:                           updatedSettings.EmailKGRequestTimeoutSeconds,
+		EmailKGPollIntervalSeconds:                             updatedSettings.EmailKGPollIntervalSeconds,
+		EmailKGDailyRecipientLimit:                             updatedSettings.EmailKGDailyRecipientLimit,
 		RegionBlockEnabled:                                     updatedSettings.RegionBlockEnabled,
 		RegionBlockBlockedCountries:                            updatedSettings.RegionBlockBlockedCountries,
 		RegionBlockHosts:                                       updatedSettings.RegionBlockHosts,

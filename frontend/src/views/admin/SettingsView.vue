@@ -8608,6 +8608,111 @@
         </div>
 
         <div v-show="activeTab === 'email'" class="space-y-6">
+          <div class="card">
+            <div class="border-b border-gray-100 px-6 py-4 dark:border-dark-700">
+              <h2 class="text-lg font-semibold text-gray-900 dark:text-white">
+                {{ t("admin.settings.emailDelivery.title") }}
+              </h2>
+              <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
+                {{ t("admin.settings.emailDelivery.description") }}
+              </p>
+            </div>
+            <div class="space-y-6 p-6">
+              <div class="grid grid-cols-1 gap-6 md:grid-cols-2">
+                <div>
+                  <label class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
+                    {{ t("admin.settings.emailDelivery.provider") }}
+                  </label>
+                  <Select v-model="form.email_delivery_provider" :options="emailDeliveryProviderOptions" />
+                  <p class="mt-1.5 text-xs text-gray-500 dark:text-gray-400">
+                    {{ t("admin.settings.emailDelivery.providerHint") }}
+                  </p>
+                </div>
+              </div>
+
+              <div v-if="form.email_delivery_provider === 'kg'" class="space-y-6 border-t border-gray-100 pt-6 dark:border-dark-700">
+                <div class="grid grid-cols-1 gap-6 md:grid-cols-2">
+                  <div class="md:col-span-2">
+                    <label class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
+                      {{ t("admin.settings.emailDelivery.baseUrl") }}
+                    </label>
+                    <input
+                      v-model="form.email_kg_base_url"
+                      type="url"
+                      class="input"
+                      :placeholder="t('admin.settings.emailDelivery.baseUrlPlaceholder')"
+                    />
+                    <p class="mt-1.5 text-xs text-gray-500 dark:text-gray-400">
+                      {{ t("admin.settings.emailDelivery.baseUrlHint") }}
+                    </p>
+                  </div>
+                  <div>
+                    <label class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
+                      {{ t("admin.settings.emailDelivery.apiKey") }}
+                    </label>
+                    <input
+                      v-model="form.email_kg_api_key"
+                      type="password"
+                      autocomplete="new-password"
+                      class="input"
+                      :placeholder="form.email_kg_api_key_configured ? t('admin.settings.emailDelivery.apiKeyConfiguredPlaceholder') : t('admin.settings.emailDelivery.apiKeyPlaceholder')"
+                    />
+                    <p v-if="form.email_kg_api_key_configured" class="mt-1.5 text-xs text-green-600 dark:text-green-400">
+                      {{ t("admin.settings.emailDelivery.apiKeyConfigured") }}
+                    </p>
+                  </div>
+                  <div>
+                    <label class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
+                      {{ t("admin.settings.emailDelivery.from") }}
+                    </label>
+                    <input
+                      v-model="form.email_kg_from"
+                      type="email"
+                      class="input"
+                      :placeholder="t('admin.settings.emailDelivery.fromPlaceholder')"
+                    />
+                  </div>
+                  <div>
+                    <label class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
+                      {{ t("admin.settings.emailDelivery.fromName") }}
+                    </label>
+                    <input v-model="form.email_kg_from_name" type="text" class="input" placeholder="SuperAI" />
+                  </div>
+                  <div>
+                    <label class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
+                      {{ t("admin.settings.emailDelivery.timeout") }}
+                    </label>
+                    <input v-model.number="form.email_kg_request_timeout_seconds" type="number" min="1" max="300" class="input" />
+                  </div>
+                  <div>
+                    <label class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
+                      {{ t("admin.settings.emailDelivery.pollInterval") }}
+                    </label>
+                    <input v-model.number="form.email_kg_poll_interval_seconds" type="number" min="5" max="3600" class="input" />
+                  </div>
+                  <div>
+                    <label class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300">
+                      {{ t("admin.settings.emailDelivery.dailyLimit") }}
+                    </label>
+                    <input v-model.number="form.email_kg_daily_recipient_limit" type="number" min="0" class="input" />
+                    <p class="mt-1.5 text-xs text-gray-500 dark:text-gray-400">
+                      {{ t("admin.settings.emailDelivery.dailyLimitHint") }}
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              <div class="flex items-center justify-between gap-4 border-t border-gray-100 pt-4 dark:border-dark-700">
+                <p class="text-xs text-gray-500 dark:text-gray-400">
+                  {{ t("admin.settings.emailDelivery.securityHint") }}
+                </p>
+                <button type="button" class="btn btn-primary btn-sm" :disabled="saving || loadFailed" @click="saveSettings">
+                  {{ saving ? t("common.saving") : t("common.save") }}
+                </button>
+              </div>
+            </div>
+          </div>
+
           <!-- Email disabled hint - show when email_verify_enabled is off -->
           <div v-if="!form.email_verify_enabled" class="card">
             <div class="p-6">
@@ -8629,8 +8734,8 @@
             </div>
           </div>
 
-          <!-- SMTP Settings - Only show when email verification is enabled -->
-          <div v-if="form.email_verify_enabled" class="card">
+          <!-- SMTP Settings - shown whenever SMTP is the active delivery provider -->
+          <div v-if="form.email_delivery_provider === 'smtp'" class="card">
             <div
               class="flex items-center justify-between border-b border-gray-100 px-6 py-4 dark:border-dark-700"
             >
@@ -9883,6 +9988,7 @@ type SettingsForm = Omit<
   channel_monitor_show_quota: boolean;
   channel_monitor_hide_user_ranking: boolean;
   smtp_password: string;
+  email_kg_api_key: string;
   turnstile_secret_key: string;
   tencent_captcha_app_secret_key: string;
   tencent_captcha_cloud_secret_id: string;
@@ -9933,6 +10039,11 @@ const schedulingThresholdPlatforms = SCHEDULING_THRESHOLD_PLATFORMS;
 function platformQuotaRows(map: DefaultPlatformQuotasMap | undefined): string[] {
   return listPlatformIds().filter((platform) => !!map?.[platform]);
 }
+
+const emailDeliveryProviderOptions = computed<SelectOption[]>(() => [
+  { value: "smtp", label: t("admin.settings.emailDelivery.providerSmtp") },
+  { value: "kg", label: t("admin.settings.emailDelivery.providerKg") },
+]);
 
 const form = reactive<SettingsForm>({
   registration_enabled: true,
@@ -10033,6 +10144,15 @@ const form = reactive<SettingsForm>({
   smtp_from_email: "",
   smtp_from_name: "",
   smtp_use_tls: true,
+  email_delivery_provider: "smtp",
+  email_kg_base_url: "",
+  email_kg_api_key: "",
+  email_kg_api_key_configured: false,
+  email_kg_from: "",
+  email_kg_from_name: "SuperAI",
+  email_kg_request_timeout_seconds: 30,
+  email_kg_poll_interval_seconds: 30,
+  email_kg_daily_recipient_limit: 0,
   // 地区访问限制（网页拦截）
   region_block_enabled: false,
   region_block_blocked_countries: [] as string[],
@@ -11377,6 +11497,7 @@ async function loadSettings() {
     );
     registrationEmailSuffixWhitelistDraft.value = "";
     form.smtp_password = "";
+    form.email_kg_api_key = "";
     smtpPasswordManuallyEdited.value = false;
     form.turnstile_secret_key = "";
     form.tencent_captcha_app_secret_key = "";
@@ -11785,6 +11906,14 @@ async function saveSettings() {
       smtp_from_email: form.smtp_from_email,
       smtp_from_name: form.smtp_from_name,
       smtp_use_tls: form.smtp_use_tls,
+      email_delivery_provider: form.email_delivery_provider,
+      email_kg_base_url: form.email_kg_base_url,
+      email_kg_api_key: form.email_kg_api_key || undefined,
+      email_kg_from: form.email_kg_from,
+      email_kg_from_name: form.email_kg_from_name,
+      email_kg_request_timeout_seconds: form.email_kg_request_timeout_seconds,
+      email_kg_poll_interval_seconds: form.email_kg_poll_interval_seconds,
+      email_kg_daily_recipient_limit: form.email_kg_daily_recipient_limit,
       region_block_enabled: form.region_block_enabled,
       region_block_blocked_countries: form.region_block_blocked_countries,
       region_block_hosts: form.region_block_hosts,
@@ -12129,6 +12258,7 @@ async function saveSettings() {
     );
     registrationEmailSuffixWhitelistDraft.value = "";
     form.smtp_password = "";
+    form.email_kg_api_key = "";
     smtpPasswordManuallyEdited.value = false;
     form.turnstile_secret_key = "";
     form.aliyun_captcha_access_key_secret = "";

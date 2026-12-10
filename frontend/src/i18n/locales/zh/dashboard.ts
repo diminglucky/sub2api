@@ -671,7 +671,13 @@ export default {
     emptyDescription: 'GPT 价格尚未公布，发布后将在这里展示。',
     emptyAdminDescription: '请先在渠道管理中添加模型定价，并关联启用的公开分组。保存后刷新此处即可展示。',
     configurePricing: '配置模型价格',
-    refreshFailed: '刷新失败，当前保留上一次获取的价格。请稍后重试。'
+    refreshFailed: '刷新失败，当前保留上一次获取的价格。请稍后重试。',
+    viewAll: '查看全部模型价格',
+    lowestGroupHint: '当前公开分组中的最低 GPT 倍率',
+    modelCount: '{count} 个模型',
+    officialLabel: '官方价',
+    yourPriceLabel: '你的价格',
+    previewHint: '价格为当前分组实时计算，最终以调用时计费为准。'
   },
 
   // Model Plaza (public group/model pricing showcase)
@@ -686,13 +692,143 @@ export default {
       expandModels: '展开全部 ({count})',
       collapseModels: '收起价格',
     anonymousHint: '登录后可查看你的专属分组与专属倍率',
+    hero: {
+      eyebrow: '模型定价',
+      title: '灵活定价，按需付费',
+      description: '按实际用量计费，支持订阅套餐',
+      searchPlaceholder: '搜索模型、平台或分组',
+      modelCount: '当前收录 {count} 个模型',
+      userBased: '指标来自真实用户调用',
+      live: '实时价格',
+      updatedAt: '更新于 {time}',
+      quickTitle: '官方模型，更低价格',
+      lowestAt: '低至 {rate}x'
+    },
+    tabs: {
+      all: '全部模型',
+      subscription: '按月订阅'
+    },
+    emptyTitle: '没有匹配的模型',
+    emptySearch: '调整搜索词或筛选条件后再试。',
+    windows: {
+      '24h': '近 24 小时',
+      '7d': '近 7 天',
+      '30d': '近 30 天'
+    },
+    cards: {
+      model: '模型',
+      input: '输入',
+      output: '输出',
+      cache: '缓存读取',
+      successRate: '成功率',
+      status: '状态',
+      latency: '延迟',
+      throughput: '吞吐',
+      timePricing: '分时价格',
+      ttft: 'P50 首包',
+      duration: 'P50 耗时',
+      details: '查看详情',
+      officialPrice: '官方价',
+      savings: '省 {percent}%',
+      bestGroup: '最优分组',
+      groupPrice: '分组价格',
+      currentPrice: '当前价格',
+      originalPrice: '原价',
+      activeTimeMultiplier: '当前时段 ×{multiplier}',
+      current: '当前',
+      compareGroups: '分组比价',
+      useGroup: '使用此分组',
+      noPerformance: '该时段暂无性能数据',
+      noDataInPeriod: '该时段无数据',
+      copyModel: '复制模型 ID',
+      noGroup: '未关联分组',
+      groupCount: '{count} 个分组',
+      unitM: '¥ / 1M tokens',
+      unitUsdM: '$ / 1M tokens',
+      unitK: '¥ / 1K tokens',
+      billingToken: '按 Token',
+      billingRequest: '按次',
+      billingImage: '按图片',
+      billingVideo: '按视频',
+      perImage: '/ 张',
+      perRequest: '/ 次',
+      close: '关闭',
+      modelPerformance: '模型性能概览',
+      groupPerformance: '分组性能概览',
+      groupPerformanceHint: '点击上方分组可切换查看',
+      performance: '性能',
+      groupPricing: '分组价格',
+      groupPricingHint: '该模型支持的分组与你的实际价格',
+      officialPricing: '官方基础价格',
+      officialPricingHint: '官方参考价，不计入分组倍率',
+      supportedGroupCount: '支持 {count} 个分组',
+      group: '分组',
+      rate: '倍率',
+      cacheWrite: '缓存写入',
+      cacheRead: '缓存读取',
+      currentGroup: '当前'
+    },
+    toolbar: {
+      filters: '筛选',
+      models: '个模型',
+      window: '统计时段',
+      sort: '排序',
+      cards: '卡片视图',
+      table: '表格视图',
+      refresh: '刷新价格',
+      searchPlaceholder: '搜索模型...'
+    },
+    sort: {
+      recommended: '最新模型优先',
+      success: '成功率最高',
+      ttft: '首包最快',
+      inputAsc: '输入价从低到高',
+      inputDesc: '输入价从高到低',
+      outputAsc: '输出价从低到高',
+      outputDesc: '输出价从高到低'
+    },
     filters: {
-      platformLabel: '平台',
+      title: '筛选',
+      description: '按分组、平台、计费类型和倍率筛选模型。',
+      reset: '重置',
+      clear: '清除筛选',
+      billingLabel: '计费类型',
+      allTypes: '全部类型',
+      allProviders: '全部提供商',
+      platformLabel: '提供商',
       groupLabel: '分组',
       rateLabel: '倍率',
       modelLabel: '模型',
       searchPlaceholder: '搜索模型名称',
       all: '全部'
+    },
+    info: {
+      title: '充值说明',
+      creditTitle: '¥1 = 1 额度',
+      creditBody: '充值后按 1:1 转换为站内额度，按实际消耗自动扣减。',
+      paygTitle: '按量充值，随用随付',
+      paygBody: '支持先充值后调用，适合个人试用、小团队接入和阶段性扩容。',
+      validityTitle: '余额长期有效',
+      validityBody: '已充值额度默认长期保留，可用于后续模型调用和追加消费。'
+    },
+    cta: {
+      title: '选好模型，发起第一次请求',
+      description: '比较当前模型目录，准备接入时再按 API 快速开始操作。',
+      docs: '阅读 API 快速开始',
+      keys: '创建 API Key'
+    },
+    footer: {
+      tagline: '统一接入主流 AI 模型，一站管理 API Key、额度与用量。',
+      pricing: '模型价格',
+      docs: '开发文档',
+      status: '服务状态'
+    },
+    panels: {
+      availableGroups: '可用分组',
+      optimalGroup: '最优分组',
+      priceComparison: 'API 价格对比',
+      results: '个结果',
+      resetFilters: '重置筛选'
     },
     badges: {
       exclusive: '专属分组',
@@ -728,7 +864,7 @@ export default {
       paidPrice: '实付价格(折后)',
       officialPrice: '官方价格',
       rate: '折扣倍率',
-      unitPerMillion: '$ / 1M token',
+      unitPerMillion: '¥ / 1M token',
       perUnitRequest: '/ 次',
       perUnitImage: '/ 张',
       perRequest: '按次计费',
@@ -736,7 +872,12 @@ export default {
     },
     nav: {
       login: '登录',
-      backToDashboard: '回到后台'
+      register: '注册',
+      backToDashboard: '回到后台',
+      home: '首页',
+      pricing: '模型价格',
+      docs: '文档',
+      keys: 'API Key'
     }
   },
 
@@ -1088,3 +1229,8 @@ export default {
 
   // Admin
 }
+
+
+
+
+

@@ -263,6 +263,37 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 	updates[SettingKeySMTPFromName] = settings.SMTPFromName
 	updates[SettingKeySMTPUseTLS] = strconv.FormatBool(settings.SMTPUseTLS)
 
+	provider := strings.ToLower(strings.TrimSpace(settings.EmailDeliveryProvider))
+	if provider == "" {
+		provider = AnnouncementEmailDeliveryProviderSMTP
+	}
+	updates[SettingKeyEmailDeliveryProvider] = provider
+	updates[SettingKeyEmailKGBaseURL] = strings.TrimSpace(settings.EmailKGBaseURL)
+	updates[SettingKeyEmailKGFrom] = strings.TrimSpace(settings.EmailKGFrom)
+	updates[SettingKeyEmailKGFromName] = strings.TrimSpace(settings.EmailKGFromName)
+	if settings.EmailKGAPIKey != "" {
+		encrypted, err := encryptSettingSecret(s.secretEncryptor, settings.EmailKGAPIKey)
+		if err != nil {
+			return nil, fmt.Errorf("encrypt KG API key: %w", err)
+		}
+		updates[SettingKeyEmailKGAPIKey] = encrypted
+	}
+	timeout := settings.EmailKGRequestTimeoutSeconds
+	if timeout <= 0 {
+		timeout = 30
+	}
+	pollInterval := settings.EmailKGPollIntervalSeconds
+	if pollInterval <= 0 {
+		pollInterval = 30
+	}
+	dailyLimit := settings.EmailKGDailyRecipientLimit
+	if dailyLimit < 0 {
+		dailyLimit = 0
+	}
+	updates[SettingKeyEmailKGRequestTimeoutSeconds] = strconv.Itoa(timeout)
+	updates[SettingKeyEmailKGPollIntervalSeconds] = strconv.Itoa(pollInterval)
+	updates[SettingKeyEmailKGDailyRecipientLimit] = strconv.Itoa(dailyLimit)
+
 	// 地区访问限制：数据库里保存的就是后台的显式选择，键存在即生效（空列表表示不限制）。
 	regionBlockCountriesJSON, err := json.Marshal(settings.RegionBlockBlockedCountries)
 	if err != nil {

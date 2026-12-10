@@ -373,18 +373,21 @@ export interface Announcement {
   updated_at: string
 }
 
-export type AnnouncementEmailBatchStatus = 'pending' | 'processing' | 'retrying' | 'completed' | 'failed'
+export type AnnouncementEmailBatchStatus = 'pending' | 'processing' | 'submitted' | 'retrying' | 'completed' | 'failed'
 
 export interface AnnouncementEmailBatch {
   id: number
   announcement_id: number
   campaign_id: string
   title: string
+  delivery_provider: 'smtp' | 'kg'
   status: AnnouncementEmailBatchStatus
+  provider_status?: string
   attempt_count: number
   max_attempts: number
   total_count: number
   processed_count: number
+  skipped_count: number
   failed_count: number
   last_error?: string
   next_attempt_at: string
@@ -1339,6 +1342,8 @@ export interface Account {
     }
     codex_referral_snapshot?: import('./openaiReferrals').OpenAIReferralEligibility | null
     auto_reset_credit_enabled?: boolean
+    auto_reset_credit_5h_disabled?: boolean
+    auto_reset_credit_7d_disabled?: boolean
     auto_reset_credit_5h_threshold?: number
     auto_reset_credit_7d_threshold?: number
     codex_auto_reset_credit_state?: {
@@ -2628,3 +2633,4 @@ export type {
   PlatformQuotaWindow,
   PlatformQuotasResponse,
 } from '@/api/admin/users'
+

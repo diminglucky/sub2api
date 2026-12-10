@@ -47,6 +47,10 @@ const (
 	notificationEmailMaxSubjectLength     = 200
 	notificationEmailMaxHTMLLength        = 30000
 	notificationEmailUnsubscribeTTL       = 365 * 24 * time.Hour
+
+	notificationEmailBatchRecipientNameMarker  = "__SUB2API_RECIPIENT_NAME__"
+	notificationEmailBatchRecipientEmailMarker = "__SUB2API_RECIPIENT_EMAIL__"
+	notificationEmailBatchUnsubscribeMarker    = "__SUB2API_UNSUBSCRIBE_URL__"
 )
 
 var (
@@ -115,6 +119,12 @@ type NotificationEmailPreviewInput struct {
 	Subject   string            `json:"subject"`
 	HTML      string            `json:"html"`
 	Variables map[string]string `json:"variables,omitempty"`
+}
+
+type NotificationEmailBatchTemplate struct {
+	Subject string
+	Text    string
+	HTML    string
 }
 
 type NotificationEmailSendInput struct {
@@ -374,23 +384,37 @@ func (s *NotificationEmailService) PreviewTemplate(ctx context.Context, input No
 	return renderNotificationEmail(normalizedEvent, subject, htmlBody, variables, nil)
 }
 
+type NotificationEmailSendStatus string
+
+const (
+	NotificationEmailSendStatusSent                NotificationEmailSendStatus = "sent"
+	NotificationEmailSendStatusSkippedUnsubscribed NotificationEmailSendStatus = "skipped_unsubscribed"
+	NotificationEmailSendStatusSkippedDuplicate    NotificationEmailSendStatus = "skipped_duplicate"
+	NotificationEmailSendStatusSkippedEmpty        NotificationEmailSendStatus = "skipped_empty"
+)
+
 func (s *NotificationEmailService) Send(ctx context.Context, input NotificationEmailSendInput) error {
+	_, err := s.SendWithStatus(ctx, input)
+	return err
+}
+
+func (s *NotificationEmailService) SendWithStatus(ctx context.Context, input NotificationEmailSendInput) (NotificationEmailSendStatus, error) {
 	info, normalizedEvent, err := s.eventInfo(input.Event)
 	if err != nil {
-		return notificationEmailTemplateErr(err)
+		return "", notificationEmailTemplateErr(err)
 	}
 	recipient := strings.TrimSpace(input.RecipientEmail)
 	if recipient == "" {
-		return nil
+		return NotificationEmailSendStatusSkippedEmpty, nil
 	}
 	if info.Optional {
 		unsubscribed, err := s.IsUnsubscribed(ctx, recipient, normalizedEvent)
 		if err != nil {
-			return err
+			return "", err
 		}
 		if unsubscribed {
 			slog.Info("notification email suppressed by unsubscribe preference", "event", normalizedEvent, "recipient_hash", notificationEmailHash(recipient))
-			return nil
+			return NotificationEmailSendStatusSkippedUnsubscribed, nil
 		}
 	}
 
@@ -400,37 +424,132 @@ func (s *NotificationEmailService) Send(ctx context.Context, input NotificationE
 	}
 	tmpl, err := s.GetTemplate(ctx, normalizedEvent, locale)
 	if err != nil {
-		return notificationEmailTemplateErr(err)
+		return "", notificationEmailTemplateErr(err)
 	}
 	variables := s.runtimeVariables(ctx, normalizedEvent, locale, input)
 	rendered, err := renderNotificationEmail(normalizedEvent, tmpl.Subject, tmpl.HTML, variables, input.RawHTMLVariables)
 	if err != nil {
-		return notificationEmailTemplateErr(err)
+		return "", notificationEmailTemplateErr(err)
 	}
 
 	deliveryKey := notificationEmailDeliveryKey(normalizedEvent, input.SourceType, input.SourceID, recipient, input.ReminderKey)
 	if deliveryKey != "" {
 		sent, err := s.deliveryExists(ctx, deliveryKey, legacyNotificationEmailDeliveryKey(normalizedEvent, input.SourceType, input.SourceID, recipient, input.ReminderKey))
 		if err != nil {
-			return err
+			return "", err
 		}
 		if sent {
-			return nil
+			return NotificationEmailSendStatusSkippedDuplicate, nil
 		}
 	}
 
 	if s.emailService == nil {
-		return notificationEmailConfigErr(errors.New("email service is not configured"))
+		return "", notificationEmailConfigErr(errors.New("email service is not configured"))
 	}
 	if err := s.emailService.SendEmail(ctx, recipient, rendered.Subject, rendered.HTML); err != nil {
-		return notificationEmailDeliveryErr(err)
+		return "", notificationEmailDeliveryErr(err)
 	}
 	if deliveryKey != "" {
 		if err := s.settingRepo.Set(ctx, deliveryKey, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
-			return err
+			slog.Error("notification email delivery marker write failed after successful send", "event", normalizedEvent, "recipient_hash", notificationEmailHash(recipient), "error", err)
 		}
 	}
-	return nil
+	return NotificationEmailSendStatusSent, nil
+}
+
+// PrepareAnnouncementBatchTemplate renders one locale-specific announcement
+// template with recipient values preserved as KG template variables. The full
+// payload is frozen in the local batch before submission, so retries remain
+// idempotent even if site settings or templates are edited concurrently.
+func (s *NotificationEmailService) PrepareAnnouncementBatchTemplate(ctx context.Context, title, content, locale string) (NotificationEmailBatchTemplate, error) {
+	info, normalizedEvent, err := s.eventInfo(NotificationEmailEventAnnouncementPublished)
+	if err != nil {
+		return NotificationEmailBatchTemplate{}, notificationEmailTemplateErr(err)
+	}
+	normalizedLocale := normalizeNotificationLocale(locale)
+	tmpl, err := s.GetTemplate(ctx, normalizedEvent, normalizedLocale)
+	if err != nil {
+		return NotificationEmailBatchTemplate{}, notificationEmailTemplateErr(err)
+	}
+	variables := s.sampleVariables(ctx, normalizedEvent, normalizedLocale)
+	variables["announcement_title"] = title
+	variables["announcement_content"] = content
+	variables["recipient_name"] = notificationEmailBatchRecipientNameMarker
+	variables["recipient_email"] = notificationEmailBatchRecipientEmailMarker
+	variables["unsubscribe_url"] = "https://sub2api.invalid/" + notificationEmailBatchUnsubscribeMarker
+	rendered, err := renderNotificationEmail(normalizedEvent, tmpl.Subject, tmpl.HTML, variables, nil)
+	if err != nil {
+		return NotificationEmailBatchTemplate{}, notificationEmailTemplateErr(err)
+	}
+	restore := func(value string) string {
+		value = strings.ReplaceAll(value, notificationEmailBatchRecipientNameMarker, "{{recipient_name}}")
+		value = strings.ReplaceAll(value, notificationEmailBatchRecipientEmailMarker, "{{recipient_email}}")
+		value = strings.ReplaceAll(value, notificationEmailBatchUnsubscribeMarker, "{{unsubscribe_url}}")
+		return value
+	}
+	subject := restore(rendered.Subject)
+	htmlBody := restore(rendered.HTML)
+	if info.Optional && !strings.Contains(htmlBody, "{{unsubscribe_url}}") {
+		label := "Unsubscribe from announcement emails"
+		if normalizedLocale == notificationEmailLocaleChinese {
+			label = "退订此类公告邮件"
+		}
+		htmlBody += `<p class="muted"><a href="{{unsubscribe_url}}">` + label + `</a></p>`
+	}
+	plainText := strings.TrimSpace(title) + "\n\n" + strings.TrimSpace(stripNotificationEmailHTML(content))
+	if info.Optional {
+		label := "Unsubscribe"
+		if normalizedLocale == notificationEmailLocaleChinese {
+			label = "退订"
+		}
+		plainText += "\n\n" + label + ": {{unsubscribe_url}}"
+	}
+	return NotificationEmailBatchTemplate{Subject: subject, Text: strings.TrimSpace(plainText), HTML: htmlBody}, nil
+}
+
+func (s *NotificationEmailService) AnnouncementRecipientEligible(ctx context.Context, email string) (bool, error) {
+	info, normalizedEvent, err := s.eventInfo(NotificationEmailEventAnnouncementPublished)
+	if err != nil {
+		return false, notificationEmailTemplateErr(err)
+	}
+	recipient := strings.TrimSpace(email)
+	if recipient == "" {
+		return false, nil
+	}
+	if !info.Optional {
+		return true, nil
+	}
+	unsubscribed, err := s.IsUnsubscribed(ctx, recipient, normalizedEvent)
+	if err != nil {
+		return false, err
+	}
+	return !unsubscribed, nil
+}
+
+func (s *NotificationEmailService) AnnouncementRecipientVariables(ctx context.Context, email string) (map[string]string, error) {
+	recipient := strings.TrimSpace(email)
+	if recipient == "" {
+		return nil, nil
+	}
+	unsubscribeURL, err := s.buildUnsubscribeURL(ctx, recipient, NotificationEmailEventAnnouncementPublished)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]string{
+		"recipient_name":  emailRecipientName(recipient),
+		"recipient_email": recipient,
+		"unsubscribe_url": unsubscribeURL,
+	}, nil
+}
+
+var notificationEmailHTMLTagPattern = regexp.MustCompile(`<[^>]+>`)
+
+func stripNotificationEmailHTML(value string) string {
+	value = strings.ReplaceAll(value, "<br>", "\n")
+	value = strings.ReplaceAll(value, "<br/>", "\n")
+	value = strings.ReplaceAll(value, "<br />", "\n")
+	value = notificationEmailHTMLTagPattern.ReplaceAllString(value, "")
+	return html.UnescapeString(value)
 }
 
 func (s *NotificationEmailService) RememberRecipientLocale(ctx context.Context, userID int64, email, acceptLanguage string) {

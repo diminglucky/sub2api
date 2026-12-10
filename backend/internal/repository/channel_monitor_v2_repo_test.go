@@ -483,3 +483,121 @@ func TestChannelMonitorV2CatalogFilterClearsMultiSelectDimensions(t *testing.T) 
 	require.Equal(t, []int64{3, 4}, configuredChannelMonitorV2GroupIDs(catalog, cfg))
 	require.Equal(t, []int64{3}, configuredChannelMonitorV2GroupIDs(filter, cfg))
 }
+
+func TestChannelMonitorV2GetUserModelsUsesNonAdminUserRollups(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	repo := &channelMonitorV2Repository{db: db}
+
+	start := time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC)
+	end := start.Add(time.Hour)
+	through := end.Add(-time.Minute)
+	mock.ExpectQuery(`(?s)SELECT usage_coverage_start, error_coverage_start, data_through, last_successful_at, backfill_cursor,\s+usage_log_id, error_log_id\s+FROM channel_monitor_v2_watermarks`).
+		WillReturnRows(sqlmock.NewRows([]string{"usage_coverage_start", "error_coverage_start", "data_through", "last_successful_at", "backfill_cursor", "usage_log_id", "error_log_id"}).
+			AddRow(start, start, through, through, start, int64(0), int64(0)))
+
+	mock.ExpectQuery(`(?s)SELECT MIN\(m.platform\),MIN\(m.model\),m.group_id.*FROM channel_monitor_v2_user_metrics_rollup m.*JOIN users u ON u.id = m.user_id.*u.role <> 'admin'.*GROUP BY lower\(m.platform\),lower\(m.model\),m.group_id`).
+		WillReturnRows(sqlmock.NewRows([]string{"platform", "model", "group_id", "success", "errors", "input", "output", "cache_creation", "cache_read", "ttft_sum", "ttft_count", "duration_sum", "duration_count"}).
+			AddRow("openai", "gpt-5.6", 60, 500, 1, 500, 1000, 0, 0, 400000, 500, 6000000, 500).
+			AddRow("openai", "gpt-5.6", 61, 490, 9, 500, 1000, 0, 0, 450000, 500, 6000000, 500))
+
+	mock.ExpectQuery(`(?s)SELECT MIN\(h.platform\),MIN\(h.model\),h.group_id,h.metric,h.upper_bound_ms,SUM\(h.sample_count\).*FROM channel_monitor_v2_latency_histograms_rollup h.*JOIN users u ON u.id = h.user_id.*u.role <> 'admin'.*GROUP BY lower\(h.platform\),lower\(h.model\),h.group_id,h.metric,h.upper_bound_ms`).
+		WillReturnRows(sqlmock.NewRows([]string{"platform", "model", "group_id", "metric", "upper_bound_ms", "sample_count"}).
+			AddRow("openai", "gpt-5.6", 60, "ttft", 1000, 500).
+			AddRow("openai", "gpt-5.6", 60, "duration", 15000, 500).
+			AddRow("openai", "gpt-5.6", 61, "ttft", 1000, 500).
+			AddRow("openai", "gpt-5.6", 61, "duration", 15000, 500))
+
+	mock.ExpectQuery(`(?s)WITH hourly AS.*row_number\(\).*FROM ranked WHERE rn <= 24.*ORDER BY bucket_start`).
+		WillReturnRows(sqlmock.NewRows([]string{"platform", "model", "group_id", "bucket_start", "success_count", "error_count"}).
+			AddRow("openai", "gpt-5.6", 60, start.Add(30*time.Minute), 49, 1).
+			AddRow("openai", "gpt-5.6", 61, start.Add(30*time.Minute), 50, 0))
+
+	filter := service.ChannelMonitorV2Filter{Start: start, End: end, Bucket: time.Hour}
+	cfg := service.ChannelMonitorV2Config{
+		Enabled:          true,
+		Platforms:        []service.ChannelMonitorV2PlatformConfig{{Platform: "openai", Enabled: true}},
+		GroupIDs:         []int64{1},
+		HealthThresholds: service.DefaultChannelMonitorV2HealthThresholds(),
+	}
+	rows, err := repo.GetUserModels(context.Background(), filter, cfg)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.InDelta(t, 0.99, rows[0].Metrics.SuccessRate, 0.0001)
+	require.Equal(t, int64(1000), *rows[0].Metrics.TTFT.P50Ms)
+	require.Equal(t, int64(15000), *rows[0].Metrics.Duration.P50Ms)
+	require.Zero(t, rows[0].Metrics.RequestCount)
+	require.Zero(t, rows[0].Metrics.TTFT.SampleCount)
+	require.NotNil(t, rows[0].AvgTPS)
+	require.InDelta(t, 2000.0*1000/12000000.0, *rows[0].AvgTPS, 0.0001)
+	require.Len(t, rows[0].RecentSuccessSeries, 1)
+	require.NotNil(t, rows[0].RecentSuccessSeries[0].SuccessRate)
+	require.InDelta(t, 0.99, *rows[0].RecentSuccessSeries[0].SuccessRate, 0.0001)
+	require.Len(t, rows[0].GroupMetrics, 2)
+	require.Equal(t, int64(60), rows[0].GroupMetrics[0].GroupID)
+	require.InDelta(t, 500.0/501.0, rows[0].GroupMetrics[0].Metrics.SuccessRate, 0.0001)
+	require.Len(t, rows[0].GroupMetrics[0].RecentSuccessSeries, 1)
+	require.InDelta(t, 0.98, *rows[0].GroupMetrics[0].RecentSuccessSeries[0].SuccessRate, 0.0001)
+	require.Equal(t, int64(61), rows[0].GroupMetrics[1].GroupID)
+	require.InDelta(t, 490.0/499.0, rows[0].GroupMetrics[1].Metrics.SuccessRate, 0.0001)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestChannelMonitorV2IncrementalHelpers(t *testing.T) {
+	require.Equal(t, 60, channelMonitorV2IncrementalFactChunk)
+	require.Equal(t, 6*time.Hour, channelMonitorV2IncrementalErrorLimit)
+
+	base := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	got := mergeChangedMinuteBuckets(
+		[]time.Time{base.Add(2 * time.Minute), base},
+		[]time.Time{base.Add(3 * time.Minute), base.Add(time.Minute)},
+	)
+	require.Equal(t, []time.Time{base, base.Add(time.Minute), base.Add(2 * time.Minute), base.Add(3 * time.Minute)}, got)
+
+	chunks := channelMonitorV2MinuteChunks([]time.Time{
+		base,
+		base.Add(time.Minute),
+		base.Add(2 * time.Hour),
+		base.Add(2*time.Hour + time.Minute),
+	})
+	require.Len(t, chunks, 2)
+	require.Len(t, chunks[0], 2)
+	require.Len(t, chunks[1], 2)
+
+	lookback := channelMonitorV2ErrorLookbackMinutes([]time.Time{base}, base.Add(2*time.Hour))
+	require.Equal(t, base.Add(-90*time.Minute), lookback[0])
+	require.Equal(t, base, lookback[len(lookback)-1])
+}
+
+func TestChannelMonitorV2RecomputeChangedMinutesNoChangesOnlyAdvancesWatermark(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	repo := &channelMonitorV2Repository{db: db}
+	until := time.Date(2026, 12, 10, 12, 5, 0, 0, time.UTC)
+
+	mock.ExpectQuery(`(?s)SELECT usage_coverage_start, error_coverage_start, data_through, last_successful_at, backfill_cursor,\s+usage_log_id, error_log_id\s+FROM channel_monitor_v2_watermarks`).
+		WillReturnRows(sqlmock.NewRows([]string{"usage_coverage_start", "error_coverage_start", "data_through", "last_successful_at", "backfill_cursor", "usage_log_id", "error_log_id"}).
+			AddRow(until.Add(-time.Hour), until.Add(-time.Hour), until.Add(-5*time.Minute), until.Add(-5*time.Minute), until.Add(-time.Hour), int64(100), int64(200)))
+	mock.ExpectQuery(`(?s)SELECT COALESCE\(MAX\(id\), \$1\) FROM usage_logs WHERE id > \$1 AND created_at < \$2`).
+		WithArgs(int64(100), until).
+		WillReturnRows(sqlmock.NewRows([]string{"max_id"}).AddRow(int64(100)))
+	mock.ExpectQuery(`(?s)SELECT DISTINCT date_trunc\('minute', created_at\) AS bucket_start\s+FROM usage_logs`).
+		WithArgs(int64(100), sqlmock.AnyArg(), until).
+		WillReturnRows(sqlmock.NewRows([]string{"bucket_start"}))
+	mock.ExpectQuery(`(?s)SELECT COALESCE\(MAX\(id\), \$1\) FROM ops_error_logs WHERE id > \$1 AND created_at < \$2`).
+		WithArgs(int64(200), until).
+		WillReturnRows(sqlmock.NewRows([]string{"max_id"}).AddRow(int64(200)))
+	mock.ExpectQuery(`(?s)SELECT DISTINCT date_trunc\('minute', created_at\) AS bucket_start\s+FROM ops_error_logs`).
+		WithArgs(int64(200), sqlmock.AnyArg(), until).
+		WillReturnRows(sqlmock.NewRows([]string{"bucket_start"}))
+	mock.ExpectExec(`(?s)INSERT INTO channel_monitor_v2_watermarks`).
+		WithArgs(until, until, int64(100), int64(200)).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+
+	changed, err := repo.RecomputeChangedMinutes(context.Background(), until)
+	require.NoError(t, err)
+	require.Zero(t, changed)
+	require.NoError(t, mock.ExpectationsWereMet())
+}

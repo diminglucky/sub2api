@@ -47,3 +47,7 @@ func TestChannelMonitorV2AggregatorAdaptiveChunk(t *testing.T) {
 	require.Greater(t, s.backfillChunk, 30*time.Minute)
 	require.LessOrEqual(t, s.backfillChunk, channelMonitorV2MaxChunkForDepth(now, cursor.Add(-30*time.Minute)))
 }
+
+func TestChannelMonitorV2FiveMinuteIncrementalSchedule(t *testing.T) {
+	require.Equal(t, 5*time.Minute, channelMonitorV2DefaultRefreshPeriod)
+}

@@ -39,6 +39,16 @@ type SystemSettings struct {
 	SMTPFromName           string
 	SMTPUseTLS             bool
 
+	EmailDeliveryProvider        string
+	EmailKGBaseURL               string
+	EmailKGAPIKey                string
+	EmailKGAPIKeyConfigured      bool
+	EmailKGFrom                  string
+	EmailKGFromName              string
+	EmailKGRequestTimeoutSeconds int
+	EmailKGPollIntervalSeconds   int
+	EmailKGDailyRecipientLimit   int
+
 	// 地区访问限制（后台可改，config.yaml 为兜底）
 	RegionBlockEnabled          bool
 	RegionBlockBlockedCountries []string

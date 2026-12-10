@@ -3,7 +3,9 @@ package service
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -29,6 +31,9 @@ type EmailTask struct {
 type EmailQueueService struct {
 	emailService          *EmailService
 	announcementBatchRepo AnnouncementEmailBatchRepository
+	kgClient              *EmailKGClient
+	kgConfig              EmailKGConfig
+	secretEncryptor       SecretEncryptor
 	taskChan              chan EmailTask
 	announcementWake      chan struct{}
 	wg                    sync.WaitGroup
@@ -38,14 +43,18 @@ type EmailQueueService struct {
 
 // NewEmailQueueService 创建邮件队列服务
 func NewEmailQueueService(emailService *EmailService, workers int) *EmailQueueService {
-	return newEmailQueueService(emailService, nil, workers)
+	return newEmailQueueService(emailService, nil, nil, EmailKGConfig{}, workers)
 }
 
 func NewPersistentEmailQueueService(emailService *EmailService, batchRepo AnnouncementEmailBatchRepository, workers int) *EmailQueueService {
-	return newEmailQueueService(emailService, batchRepo, workers)
+	return newEmailQueueService(emailService, batchRepo, nil, EmailKGConfig{}, workers)
 }
 
-func newEmailQueueService(emailService *EmailService, batchRepo AnnouncementEmailBatchRepository, workers int) *EmailQueueService {
+func NewPersistentEmailQueueServiceWithKG(emailService *EmailService, batchRepo AnnouncementEmailBatchRepository, kgClient *EmailKGClient, kgConfig EmailKGConfig, workers int) *EmailQueueService {
+	return newEmailQueueService(emailService, batchRepo, kgClient, kgConfig, workers)
+}
+
+func newEmailQueueService(emailService *EmailService, batchRepo AnnouncementEmailBatchRepository, kgClient *EmailKGClient, kgConfig EmailKGConfig, workers int) *EmailQueueService {
 	if workers <= 0 {
 		workers = 3 // 默认3个工作协程
 	}
@@ -53,10 +62,15 @@ func newEmailQueueService(emailService *EmailService, batchRepo AnnouncementEmai
 	service := &EmailQueueService{
 		emailService:          emailService,
 		announcementBatchRepo: batchRepo,
+		kgClient:              kgClient,
+		kgConfig:              kgConfig,
 		taskChan:              make(chan EmailTask, 100), // 缓冲100个任务
 		announcementWake:      make(chan struct{}, 1),
 		stopChan:              make(chan struct{}),
 		workers:               workers,
+	}
+	if kgClient != nil && batchRepo != nil {
+		kgClient.SetRequestGate(service.reserveKGRequestSlotFor(kgClient.baseURL))
 	}
 
 	// 启动工作协程
@@ -117,25 +131,29 @@ func (s *EmailQueueService) processPersistentAnnouncementBatch(batch *Announceme
 	heartbeatStopped := make(chan struct{})
 	go s.refreshAnnouncementBatchLock(batch.ID, heartbeatDone, heartbeatStopped)
 
-	processed, failed, sendErr := s.sendAnnouncementRecipients(batch.AnnouncementID, batch.CampaignID, batch.Recipients, batch.Title, batch.Content)
+	if batch.DeliveryProvider == AnnouncementEmailDeliveryProviderKG {
+		s.processKGAnnouncementBatch(batch)
+		close(heartbeatDone)
+		<-heartbeatStopped
+		return
+	}
+
+	sent, skipped, failed, sendErr := s.sendAnnouncementRecipients(batch.AnnouncementID, batch.CampaignID, batch.Recipients, batch.Title, batch.Content)
 	close(heartbeatDone)
 	<-heartbeatStopped
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if sendErr == nil {
-		if err := s.announcementBatchRepo.MarkCompleted(ctx, batch.ID, processed); err != nil {
+		if err := s.announcementBatchRepo.MarkCompleted(ctx, batch.ID, sent, skipped); err != nil {
 			logger.LegacyPrintf("service.email_queue", "[EmailQueue] Failed to complete announcement email batch %d: %v", batch.ID, err)
 		}
 		return
 	}
 
 	nextAttemptAt := time.Now().Add(announcementEmailRetryDelay(batch.AttemptCount))
-	lastError := sendErr.Error()
-	if len(lastError) > 2000 {
-		lastError = lastError[:2000]
-	}
-	if err := s.announcementBatchRepo.MarkRetry(ctx, batch.ID, processed, failed, lastError, nextAttemptAt); err != nil {
+	lastError := sanitizeAnnouncementEmailError(sendErr)
+	if err := s.announcementBatchRepo.MarkRetry(ctx, batch.ID, sent, skipped, failed, lastError, nextAttemptAt); err != nil {
 		logger.LegacyPrintf("service.email_queue", "[EmailQueue] Failed to reschedule announcement email batch %d: %v", batch.ID, err)
 	}
 }
@@ -208,17 +226,18 @@ func (s *EmailQueueService) processTask(workerID int, task EmailTask) {
 	}
 }
 
-func (s *EmailQueueService) sendAnnouncementRecipients(announcementID int64, campaignID string, recipients []string, title, content string) (int, int, error) {
+func (s *EmailQueueService) sendAnnouncementRecipients(announcementID int64, campaignID string, recipients []string, title, content string) (int, int, int, error) {
 	if s == nil || s.emailService == nil || s.emailService.notificationEmailService == nil {
-		return 0, len(recipients), ErrEmailNotConfigured
+		return 0, 0, len(recipients), ErrEmailNotConfigured
 	}
 
-	processed := 0
+	sent := 0
+	skipped := 0
 	failed := 0
 	var lastErr error
 	for _, recipient := range recipients {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		err := s.emailService.notificationEmailService.Send(ctx, NotificationEmailSendInput{
+		status, err := s.emailService.notificationEmailService.SendWithStatus(ctx, NotificationEmailSendInput{
 			Event:          NotificationEmailEventAnnouncementPublished,
 			RecipientEmail: recipient,
 			RecipientName:  emailRecipientName(recipient),
@@ -237,12 +256,35 @@ func (s *EmailQueueService) sendAnnouncementRecipients(announcementID int64, cam
 			logger.LegacyPrintf("service.email_queue", "[EmailQueue] Failed to send announcement to recipient %s: %v", notificationEmailHash(recipient), err)
 			continue
 		}
-		processed++
+		if status == NotificationEmailSendStatusSent {
+			sent++
+		} else {
+			skipped++
+		}
 	}
 	if failed > 0 {
-		return processed, failed, fmt.Errorf("%d announcement email recipients failed; last error: %w", failed, lastErr)
+		return sent, skipped, failed, fmt.Errorf("%d announcement email recipients failed; last error: %w", failed, lastErr)
 	}
-	return processed, 0, nil
+	return sent, skipped, 0, nil
+}
+
+var announcementEmailAddressPattern = regexp.MustCompile(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}`)
+
+func sanitizeAnnouncementEmailError(err error) string {
+	if err == nil {
+		return ""
+	}
+	message := announcementEmailAddressPattern.ReplaceAllStringFunc(err.Error(), func(address string) string {
+		hash := notificationEmailHash(strings.ToLower(strings.TrimSpace(address)))
+		if len(hash) > 12 {
+			hash = hash[:12]
+		}
+		return "[redacted-email:" + hash + "]"
+	})
+	if len(message) > 2000 {
+		message = message[:2000]
+	}
+	return message
 }
 
 // EnqueueVerifyCode 将验证码发送任务加入队列
@@ -289,6 +331,12 @@ func (s *EmailQueueService) GetSMTPConfig(ctx context.Context) (*SMTPConfig, err
 		return nil, ErrEmailNotConfigured
 	}
 	return s.emailService.GetSMTPConfig(ctx)
+}
+
+func (s *EmailQueueService) SetSecretEncryptor(encryptor SecretEncryptor) {
+	if s != nil {
+		s.secretEncryptor = encryptor
+	}
 }
 
 func (s *EmailQueueService) WakeAnnouncementWorker() {

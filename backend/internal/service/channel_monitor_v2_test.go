@@ -10,13 +10,14 @@ import (
 )
 
 type channelMonitorV2RepoStub struct {
-	config serviceChannelMonitorV2ConfigAlias
-	users  *ChannelMonitorV2List[ChannelMonitorV2UserRow]
-	matrix *ChannelMonitorV2Matrix
-	errors *ChannelMonitorV2List[ChannelMonitorV2ErrorRow]
-	snap   *ChannelMonitorV2Snapshot
-	group  ChannelMonitorV2GroupBy
-	admin  bool
+	config     serviceChannelMonitorV2ConfigAlias
+	users      *ChannelMonitorV2List[ChannelMonitorV2UserRow]
+	matrix     *ChannelMonitorV2Matrix
+	errors     *ChannelMonitorV2List[ChannelMonitorV2ErrorRow]
+	snap       *ChannelMonitorV2Snapshot
+	userModels []ChannelMonitorV2UserModelRow
+	group      ChannelMonitorV2GroupBy
+	admin      bool
 }
 
 // Alias keeps composite literals readable without introducing another package.
@@ -52,6 +53,9 @@ func (s *channelMonitorV2RepoStub) GetSnapshot(_ context.Context, _ ChannelMonit
 func (s *channelMonitorV2RepoStub) GetModels(context.Context, ChannelMonitorV2Filter, ChannelMonitorV2Config, bool) (*ChannelMonitorV2List[ChannelMonitorV2ModelRow], error) {
 	return nil, nil
 }
+func (s *channelMonitorV2RepoStub) GetUserModels(context.Context, ChannelMonitorV2Filter, ChannelMonitorV2Config) ([]ChannelMonitorV2UserModelRow, error) {
+	return s.userModels, nil
+}
 func (s *channelMonitorV2RepoStub) GetMatrix(_ context.Context, _ ChannelMonitorV2Filter, _ ChannelMonitorV2Config, groupBy ChannelMonitorV2GroupBy, admin bool) (*ChannelMonitorV2Matrix, error) {
 	s.group, s.admin = groupBy, admin
 	return s.matrix, nil
@@ -78,6 +82,9 @@ func (s *channelMonitorV2RepoStub) GetUsers(context.Context, ChannelMonitorV2Fil
 }
 func (s *channelMonitorV2RepoStub) RecomputeRange(context.Context, time.Time, time.Time) error {
 	return nil
+}
+func (s *channelMonitorV2RepoStub) RecomputeChangedMinutes(context.Context, time.Time) (int, error) {
+	return 0, nil
 }
 func (s *channelMonitorV2RepoStub) GetAggregationWatermark(context.Context) (*ChannelMonitorV2AggregationWatermark, error) {
 	return &ChannelMonitorV2AggregationWatermark{}, nil
@@ -585,4 +592,22 @@ func TestChannelMonitorV2HealthTTFTAtTargetIsHealthy(t *testing.T) {
 	require.Equal(t, "healthy", h.TTFT)
 	require.NotNil(t, h.TTFTScore)
 	require.InDelta(t, 100.0, *h.TTFTScore, 0.01)
+}
+
+func TestChannelMonitorV2UserModelsForwardsDistinctUserSummary(t *testing.T) {
+	want := []ChannelMonitorV2UserModelRow{{
+		Platform: "openai",
+		Model:    "gpt-5.6",
+		Metrics: ChannelMonitorV2Metric{
+			SuccessRate: 0.99,
+			TTFT:        ChannelMonitorV2Latency{P50Ms: int64Ptr(850)},
+		},
+	}}
+	repo := &channelMonitorV2RepoStub{
+		config:     ChannelMonitorV2Config{Enabled: true},
+		userModels: want,
+	}
+	got, err := NewChannelMonitorV2Service(repo).UserModels(context.Background(), ChannelMonitorV2Filter{})
+	require.NoError(t, err)
+	require.Equal(t, want, got)
 }

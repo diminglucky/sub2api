@@ -198,6 +198,11 @@ type ChannelMonitorV2AggregationWatermark struct {
 	LastSuccessfulAt   time.Time
 	// BackfillCursor is the earliest start already recomputed; zero when never set.
 	BackfillCursor time.Time
+	// UsageLogID / ErrorLogID are durable source-row high-water marks. Incremental
+	// refresh uses these IDs so a late-arriving row is still discovered by ID
+	// even when its event timestamp belongs to an older minute.
+	UsageLogID int64
+	ErrorLogID int64
 	// HasData is true once any successful recompute wrote data_through.
 	HasData bool
 }
@@ -241,6 +246,38 @@ type ChannelMonitorV2ModelRow struct {
 	Model    string                 `json:"model"`
 	Metrics  ChannelMonitorV2Metric `json:"metrics"`
 	Health   ChannelMonitorV2Health `json:"health"`
+}
+
+// ChannelMonitorV2UserModelRow contains a user-only model summary used by public
+// catalog surfaces. Metrics is built from user rollups and latency histograms
+// without exposing user counts or absolute request, token, RPM, or TPM volume.
+
+type ChannelMonitorV2UserModelRow struct {
+	Platform string                 `json:"platform"`
+	Model    string                 `json:"model"`
+	Metrics  ChannelMonitorV2Metric `json:"metrics"`
+	Health   ChannelMonitorV2Health `json:"health"`
+	// AvgTPS is an aggregate output-token throughput derived from user rollups.
+	// It intentionally contains no user identifiers or absolute token volume.
+	AvgTPS *float64 `json:"avg_tps,omitempty"`
+	// RecentSuccessSeries contains up to 24 hourly success-rate samples for the
+	// public performance sparkline. A nil rate means there was no traffic in
+	// that bucket; it must render as an empty/gray status segment.
+	RecentSuccessSeries []ChannelMonitorV2UserSuccessPoint `json:"recent_success_series,omitempty"`
+	// GroupMetrics contains the same aggregate performance split by group.
+	GroupMetrics []ChannelMonitorV2UserModelGroupMetrics `json:"group_metrics,omitempty"`
+}
+
+type ChannelMonitorV2UserModelGroupMetrics struct {
+	GroupID             int64                              `json:"group_id"`
+	Metrics             ChannelMonitorV2Metric             `json:"metrics"`
+	AvgTPS              *float64                           `json:"avg_tps,omitempty"`
+	RecentSuccessSeries []ChannelMonitorV2UserSuccessPoint `json:"recent_success_series,omitempty"`
+}
+
+type ChannelMonitorV2UserSuccessPoint struct {
+	BucketStart time.Time `json:"bucket_start"`
+	SuccessRate *float64  `json:"success_rate"`
 }
 
 type ChannelMonitorV2MatrixRow struct {
@@ -301,6 +338,7 @@ type ChannelMonitorV2Repository interface {
 	GetDimensions(ctx context.Context, filter ChannelMonitorV2Filter, config ChannelMonitorV2Config) (*ChannelMonitorV2Dimensions, error)
 	GetSnapshot(ctx context.Context, filter ChannelMonitorV2Filter, config ChannelMonitorV2Config, includeAdmin bool) (*ChannelMonitorV2Snapshot, error)
 	GetModels(ctx context.Context, filter ChannelMonitorV2Filter, config ChannelMonitorV2Config, includeAdmin bool) (*ChannelMonitorV2List[ChannelMonitorV2ModelRow], error)
+	GetUserModels(ctx context.Context, filter ChannelMonitorV2Filter, config ChannelMonitorV2Config) ([]ChannelMonitorV2UserModelRow, error)
 	GetMatrix(ctx context.Context, filter ChannelMonitorV2Filter, config ChannelMonitorV2Config, groupBy ChannelMonitorV2GroupBy, includeAdmin bool) (*ChannelMonitorV2Matrix, error)
 	// GetErrors loads category rates. When includeAdmin is false, implementations
 	// must omit error Details (no ops_error_logs sample scan) for privacy.
@@ -310,6 +348,9 @@ type ChannelMonitorV2Repository interface {
 	// passive aggregator (and bootstrap progress). Missing row → zero value, nil error.
 	GetAggregationWatermark(ctx context.Context) (*ChannelMonitorV2AggregationWatermark, error)
 	RecomputeRange(ctx context.Context, start, end time.Time) error
+	// RecomputeChangedMinutes consumes source rows newer than the durable
+	// high-water marks and rewrites only their affected minute/rollup buckets.
+	RecomputeChangedMinutes(ctx context.Context, until time.Time) (int, error)
 }
 
 // ChannelMonitorV2BootstrapProductWindow is the longest UI range that must be
@@ -515,6 +556,24 @@ func (s *ChannelMonitorV2Service) Models(ctx context.Context, filter ChannelMoni
 		}
 	}
 	return list, nil
+}
+
+// UserModels returns model performance aggregated from non-admin user usage
+// rollups. It intentionally has no admin mode: public catalog surfaces must not
+// mix operator probes or admin-owned traffic into the user-derived summary.
+func (s *ChannelMonitorV2Service) UserModels(ctx context.Context, filter ChannelMonitorV2Filter) ([]ChannelMonitorV2UserModelRow, error) {
+	cfg, err := s.getEnabledConfig(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.repo.GetUserModels(ctx, filter, *cfg)
+	if err != nil {
+		return nil, err
+	}
+	if rows == nil {
+		return []ChannelMonitorV2UserModelRow{}, nil
+	}
+	return rows, nil
 }
 
 func (s *ChannelMonitorV2Service) Matrix(ctx context.Context, filter ChannelMonitorV2Filter, groupBy ChannelMonitorV2GroupBy, admin bool) (*ChannelMonitorV2Matrix, error) {

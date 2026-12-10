@@ -249,13 +249,24 @@
           <button type="button" @click="closeEdit" class="btn btn-secondary">
             {{ t('common.cancel') }}
           </button>
-          <button type="submit" form="announcement-form" :disabled="saving" class="btn btn-primary">
-            {{ saving ? t('common.saving') : t('common.save') }}
+          <button type="submit" form="announcement-form" :disabled="saving || previewingEmailRecipients" class="btn btn-primary">
+            {{ previewingEmailRecipients ? t('admin.announcements.previewingEmailRecipients') : saving ? t('common.saving') : t('common.save') }}
           </button>
         </div>
       </template>
     </BaseDialog>
 
+    <!-- Email Send Confirmation -->
+    <ConfirmDialog
+      :show="showEmailConfirm"
+      :title="t('admin.announcements.emailConfirmTitle')"
+      :message="t('admin.announcements.emailConfirmMessage', { count: emailRecipientCount })"
+      :confirm-text="t('admin.announcements.emailConfirmSend')"
+      :cancel-text="t('common.cancel')"
+      danger
+      @confirm="confirmEmailSend"
+      @cancel="cancelEmailSend"
+    />
     <!-- Delete Confirmation -->
     <ConfirmDialog
       :show="showDeleteDialog"
@@ -451,6 +462,10 @@ function handleSearch() {
 const showEditDialog = ref(false)
 const saving = ref(false)
 const editingAnnouncement = ref<Announcement | null>(null)
+const showEmailConfirm = ref(false)
+const pendingEmailPayload = ref<any | null>(null)
+const emailRecipientCount = ref(0)
+const previewingEmailRecipients = ref(false)
 
 const isEditing = computed(() => !!editingAnnouncement.value)
 
@@ -519,6 +534,7 @@ function openEditDialog(row: Announcement) {
 }
 
 function closeEdit() {
+  cancelEmailSend()
   showEditDialog.value = false
   editingAnnouncement.value = null
 }
@@ -572,7 +588,7 @@ function buildUpdatePayload(original: Announcement) {
 }
 
 async function handleSave() {
-  if (saving.value) return
+  if (saving.value || previewingEmailRecipients.value) return
   // Frontend validation for targeting (to avoid ANNOUNCEMENT_INVALID_TARGET)
   const anyOf = form.targeting?.any_of ?? []
   if (anyOf.length > 50) {
@@ -587,10 +603,47 @@ async function handleSave() {
     }
   }
 
+  const isEdit = Boolean(editingAnnouncement.value)
+  const payload = isEdit && editingAnnouncement.value
+    ? buildUpdatePayload(editingAnnouncement.value)
+    : buildCreatePayload()
+
+  if (!payload.send_email) {
+    await savePayload(payload, isEdit)
+    return
+  }
+
+  previewingEmailRecipients.value = true
+  try {
+    const preview = await adminAPI.announcements.previewEmailRecipients(form.targeting)
+    emailRecipientCount.value = preview.recipient_count
+    pendingEmailPayload.value = payload
+    showEmailConfirm.value = true
+  } catch (error: any) {
+    console.error('Failed to preview announcement email recipients:', error)
+    appStore.showError(error.response?.data?.detail || t('admin.announcements.previewEmailRecipientsFailed'))
+  } finally {
+    previewingEmailRecipients.value = false
+  }
+}
+
+async function confirmEmailSend() {
+  const payload = pendingEmailPayload.value
+  const isEdit = Boolean(editingAnnouncement.value)
+  cancelEmailSend()
+  if (payload) await savePayload(payload, isEdit)
+}
+
+function cancelEmailSend() {
+  showEmailConfirm.value = false
+  pendingEmailPayload.value = null
+  emailRecipientCount.value = 0
+}
+
+async function savePayload(payload: any, isEdit: boolean) {
   saving.value = true
   try {
-    if (!editingAnnouncement.value) {
-      const payload = buildCreatePayload()
+    if (!isEdit) {
       await adminAPI.announcements.create(payload)
       appStore.showSuccess(payload.send_email ? t('admin.announcements.emailQueued') : t('common.success'))
       showEditDialog.value = false
@@ -599,7 +652,7 @@ async function handleSave() {
     }
 
     const original = editingAnnouncement.value
-    const payload = buildUpdatePayload(original)
+    if (!original) return
     await adminAPI.announcements.update(original.id, payload)
     appStore.showSuccess(payload.send_email ? t('admin.announcements.emailQueued') : t('common.success'))
     showEditDialog.value = false
@@ -607,7 +660,7 @@ async function handleSave() {
     await loadAnnouncements()
   } catch (error: any) {
     console.error('Failed to save announcement:', error)
-    appStore.showError(error.response?.data?.detail || (editingAnnouncement.value ? t('admin.announcements.failedToUpdate') : t('admin.announcements.failedToCreate')))
+    appStore.showError(error.response?.data?.detail || (isEdit ? t('admin.announcements.failedToUpdate') : t('admin.announcements.failedToCreate')))
   } finally {
     saving.value = false
   }
@@ -669,3 +722,6 @@ onUnmounted(() => {
   currentController?.abort()
 })
 </script>
+
+
+

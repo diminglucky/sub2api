@@ -12,6 +12,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/ent/announcement"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/google/uuid"
 
 	entsql "entgo.io/ent/dialect/sql"
 )
@@ -177,35 +178,105 @@ func (r *announcementRepository) UpdateWithEmailBatch(ctx context.Context, a *se
 	return tx.Commit()
 }
 
+const announcementEmailBatchSize = 200
+
+func announcementEmailRecipientChunks(recipients []string) [][]string {
+	if len(recipients) == 0 {
+		return [][]string{{}}
+	}
+	chunks := make([][]string, 0, (len(recipients)+announcementEmailBatchSize-1)/announcementEmailBatchSize)
+	for start := 0; start < len(recipients); start += announcementEmailBatchSize {
+		end := min(start+announcementEmailBatchSize, len(recipients))
+		chunk := make([]string, end-start)
+		copy(chunk, recipients[start:end])
+		chunks = append(chunks, chunk)
+	}
+	return chunks
+}
+
 func insertAnnouncementEmailBatch(ctx context.Context, tx *sql.Tx, batch *service.AnnouncementEmailBatch) error {
-	recipients, err := json.Marshal(batch.Recipients)
-	if err != nil {
-		return fmt.Errorf("encode announcement email recipients: %w", err)
-	}
-	status := service.AnnouncementEmailBatchStatusPending
-	var completedAt any
-	if len(batch.Recipients) == 0 {
-		status = service.AnnouncementEmailBatchStatusCompleted
-		completed := time.Now()
-		completedAt = completed
-		batch.CompletedAt = &completed
-	}
 	if batch.MaxAttempts <= 0 {
 		batch.MaxAttempts = 5
 	}
-	err = tx.QueryRowContext(ctx, `
-		INSERT INTO announcement_email_batches (
-			announcement_id, campaign_id, title, content, recipients, status,
-			max_attempts, total_count, next_attempt_at, completed_at
-		) VALUES ($1, $2::uuid, $3, $4, $5, $6, $7, $8, NOW(), $9)
-		RETURNING id, status, next_attempt_at, created_at, updated_at
-	`, batch.AnnouncementID, batch.CampaignID, batch.Title, batch.Content, recipients,
-		status, batch.MaxAttempts, len(batch.Recipients), completedAt).
-		Scan(&batch.ID, &batch.Status, &batch.NextAttemptAt, &batch.CreatedAt, &batch.UpdatedAt)
-	if err != nil {
-		return err
+	if batch.DeliveryProvider == service.AnnouncementEmailDeliveryProviderKG && batch.DailyRecipientLimit > 0 {
+		if err := reserveAnnouncementEmailKGQuota(ctx, tx, len(batch.Recipients), batch.DailyRecipientLimit); err != nil {
+			return err
+		}
+	}
+	chunks := announcementEmailRecipientChunks(batch.Recipients)
+	for index, recipients := range chunks {
+		recipientsRaw, err := json.Marshal(recipients)
+		if err != nil {
+			return fmt.Errorf("encode announcement email recipients: %w", err)
+		}
+		status := service.AnnouncementEmailBatchStatusPending
+		var completedAt any
+		if len(recipients) == 0 {
+			status = service.AnnouncementEmailBatchStatusCompleted
+			completed := time.Now()
+			completedAt = completed
+		}
+		campaignID := batch.CampaignID
+		if index > 0 {
+			campaignID = uuid.NewString()
+		}
+		var (
+			id            int64
+			nextAttemptAt time.Time
+			createdAt     time.Time
+			updatedAt     time.Time
+		)
+		deliveryProvider := batch.DeliveryProvider
+		if deliveryProvider == "" {
+			deliveryProvider = service.AnnouncementEmailDeliveryProviderSMTP
+		}
+		err = tx.QueryRowContext(ctx, `
+			INSERT INTO announcement_email_batches (
+				announcement_id, campaign_id, title, content, recipients, delivery_provider, status,
+				max_attempts, total_count, next_attempt_at, completed_at
+			) VALUES ($1, $2::uuid, $3, $4, $5, $6, $7, $8, $9, NOW(), $10)
+			RETURNING id, status, next_attempt_at, created_at, updated_at
+		`, batch.AnnouncementID, campaignID, batch.Title, batch.Content, recipientsRaw,
+			deliveryProvider, status, batch.MaxAttempts, len(recipients), completedAt).
+			Scan(&id, &status, &nextAttemptAt, &createdAt, &updatedAt)
+		if err != nil {
+			return err
+		}
+		if index == 0 {
+			batch.ID = id
+			batch.CampaignID = campaignID
+			batch.Status = status
+			batch.NextAttemptAt = nextAttemptAt
+			batch.CreatedAt = createdAt
+			batch.UpdatedAt = updatedAt
+			if completedAt != nil {
+				batch.CompletedAt = completedAt.(*time.Time)
+			}
+		}
 	}
 	batch.TotalCount = len(batch.Recipients)
+	return nil
+}
+
+func reserveAnnouncementEmailKGQuota(ctx context.Context, tx *sql.Tx, additional, limit int) error {
+	if additional <= 0 || limit <= 0 {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtext('announcement_email_kg_daily_quota'))`); err != nil {
+		return fmt.Errorf("lock announcement email KG quota: %w", err)
+	}
+	var used int
+	if err := tx.QueryRowContext(ctx, `
+		SELECT COALESCE(SUM(total_count), 0)::bigint
+		FROM announcement_email_batches
+		WHERE delivery_provider = $1
+		  AND created_at >= (date_trunc('day', NOW() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')
+	`, service.AnnouncementEmailDeliveryProviderKG).Scan(&used); err != nil {
+		return fmt.Errorf("read announcement email KG quota: %w", err)
+	}
+	if used+additional > limit {
+		return service.ErrAnnouncementEmailDailyLimit
+	}
 	return nil
 }
 

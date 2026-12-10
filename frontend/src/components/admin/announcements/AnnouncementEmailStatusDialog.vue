@@ -7,7 +7,7 @@
   >
     <div class="space-y-4">
       <div class="flex justify-end">
-        <button class="btn btn-secondary" :disabled="loading" :title="t('common.refresh')" @click="load">
+        <button class="btn btn-secondary" :disabled="loading" :title="t('common.refresh')" @click="load()">
           <Icon name="refresh" size="md" :class="loading ? 'animate-spin' : ''" />
         </button>
       </div>
@@ -29,12 +29,15 @@
               <div class="truncate font-medium text-gray-900 dark:text-white">{{ batch.title }}</div>
               <div class="mt-1 text-xs text-gray-500">{{ formatDateTime(batch.created_at) }}</div>
             </div>
-            <span :class="['badge', statusClass(batch.status)]">
-              {{ t(`admin.announcements.emailStatusLabels.${batch.status}`) }}
-            </span>
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="badge badge-gray">{{ t(`admin.announcements.emailProviderLabels.${batch.delivery_provider || 'smtp'}`) }}</span>
+              <span :class="['badge', statusClass(batch.status)]">
+                {{ t(`admin.announcements.emailStatusLabels.${batch.status}`) }}
+              </span>
+            </div>
           </div>
 
-          <dl class="mt-4 grid grid-cols-2 gap-3 text-sm sm:grid-cols-4">
+          <dl class="mt-4 grid grid-cols-2 gap-3 text-sm sm:grid-cols-5">
             <div>
               <dt class="text-gray-500">{{ t('admin.announcements.emailTotal') }}</dt>
               <dd class="mt-1 font-medium text-gray-900 dark:text-white">{{ batch.total_count }}</dd>
@@ -42,6 +45,10 @@
             <div>
               <dt class="text-gray-500">{{ t('admin.announcements.emailProcessed') }}</dt>
               <dd class="mt-1 font-medium text-green-600">{{ batch.processed_count }}</dd>
+            </div>
+            <div>
+              <dt class="text-gray-500">{{ t('admin.announcements.emailSkipped') }}</dt>
+              <dd class="mt-1 font-medium text-amber-600">{{ batch.skipped_count }}</dd>
             </div>
             <div>
               <dt class="text-gray-500">{{ t('admin.announcements.emailFailed') }}</dt>
@@ -57,6 +64,9 @@
 
           <div v-if="batch.status === 'retrying'" class="mt-3 text-xs text-amber-700 dark:text-amber-300">
             {{ t('admin.announcements.emailNextRetry') }}: {{ formatDateTime(batch.next_attempt_at) }}
+          </div>
+          <div v-else-if="batch.status === 'submitted'" class="mt-3 text-xs text-sky-700 dark:text-sky-300">
+            {{ t('admin.announcements.emailNextCheck') }}: {{ formatDateTime(batch.next_attempt_at) }}
           </div>
           <div v-if="batch.last_error" class="mt-3 break-words rounded bg-red-50 p-2 text-xs text-red-700 dark:bg-red-900/20 dark:text-red-300">
             {{ batch.last_error }}
@@ -90,6 +100,8 @@ const appStore = useAppStore()
 const loading = ref(false)
 const items = ref<AnnouncementEmailBatch[]>([])
 let controller: AbortController | null = null
+let refreshTimer: ReturnType<typeof setInterval> | null = null
+const activeStatuses = new Set(['pending', 'processing', 'submitted', 'retrying'])
 
 function statusClass(status: AnnouncementEmailBatchStatus) {
   if (status === 'completed') return 'badge-success'
@@ -98,13 +110,14 @@ function statusClass(status: AnnouncementEmailBatchStatus) {
   return 'badge-gray'
 }
 
-async function load() {
+async function load(silent = false) {
   if (!props.show || !props.announcementId) return
+  if (silent && loading.value) return
   controller?.abort()
   const requestController = new AbortController()
   controller = requestController
   try {
-    loading.value = true
+    if (!silent) loading.value = true
     const result = await adminAPI.announcements.getEmailBatches(props.announcementId, { signal: requestController.signal })
     if (!requestController.signal.aborted && controller === requestController) items.value = result
   } catch (error: any) {
@@ -118,17 +131,42 @@ async function load() {
   }
 }
 
+function stopAutoRefresh() {
+  if (refreshTimer) clearInterval(refreshTimer)
+  refreshTimer = null
+}
+
+function startAutoRefresh() {
+  stopAutoRefresh()
+  refreshTimer = setInterval(() => {
+    if (props.show && items.value.some(batch => activeStatuses.has(batch.status))) {
+      void load(true)
+    }
+  }, 5000)
+}
+
 function handleClose() {
   controller?.abort()
   controller = null
+  stopAutoRefresh()
   items.value = []
   emit('close')
 }
 
 watch(() => [props.show, props.announcementId], () => {
-  if (props.show) load()
-  else items.value = []
+  if (props.show) {
+    void load()
+    startAutoRefresh()
+  } else {
+    stopAutoRefresh()
+    items.value = []
+  }
 })
 
-onUnmounted(() => controller?.abort())
+onUnmounted(() => {
+  controller?.abort()
+  stopAutoRefresh()
+})
 </script>
+
+

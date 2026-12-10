@@ -27,7 +27,27 @@ function group(id: number, name: string, platform: string, rate: number, models:
     video_rate_independent: false,
     video_rate_multiplier: 1,
     long_context_pricing_enabled: false,
-    models: models.map(model => ({ name: model, platform, pricing: null, official_pricing: null }))
+    models: models.map(model => ({
+      name: model,
+      platform,
+      pricing: {
+        billing_mode: 'token',
+        input_price: 5e-6,
+        output_price: 30e-6,
+        cache_write_price: 6.25e-6,
+        cache_read_price: 0.5e-6,
+        image_input_price: null,
+        image_output_price: null,
+        per_request_price: null,
+        intervals: []
+      },
+      official_pricing: {
+        input_price: 5e-6,
+        output_price: 30e-6,
+        cache_write_price: 6.25e-6,
+        cache_read_price: 0.5e-6
+      }
+    }))
   }
 }
 
@@ -47,11 +67,7 @@ function mountPreview() {
       stubs: {
         Icon: true,
         RouterLink: true,
-        PlazaGroupSection: {
-          props: ['group'],
-          template: '<div data-testid="group">{{ group.name }}: {{ group.models.map(model => model.name).join(", ") }}</div>'
-        }
-      }
+      },
     }
   })
 }
@@ -60,18 +76,35 @@ describe('HomePricingPreview', () => {
   beforeEach(() => { getModelPlaza.mockReset() })
   afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks() })
 
-  it('renders only the cheapest group that offers GPT models, with its model list', async () => {
+  it('renders the cheapest GPT group as a compact official-vs-paid price card', async () => {
     getModelPlaza.mockResolvedValue(response)
     const wrapper = mountPreview()
     await flushPromises()
 
-    const groups = wrapper.findAll('[data-testid="group"]')
-    expect(groups).toHaveLength(1)
-    expect(groups[0].text()).toContain('OpenAI 特价')
-    expect(groups[0].text()).toContain('gpt-5.1-codex')
-    // Anthropic 分组倍率更低（0.05x），但没有 GPT 模型，不应被选中
+    const preview = wrapper.get('[data-testid="lowest-gpt-group"]')
+    expect(preview.text()).toContain('OpenAI 特价')
+    expect(preview.text()).toContain('gpt-5.1-codex')
+    expect(preview.text()).toContain('¥5.00')
+    expect(preview.text()).toContain('¥0.40')
     expect(wrapper.text()).not.toContain('claude-sonnet')
     expect(wrapper.text()).not.toContain('gpt-5-mini')
+    wrapper.unmount()
+  })
+
+  it('keeps the newest three models and drops the oldest when new versions appear', async () => {
+    getModelPlaza.mockResolvedValue({
+      description: '',
+      groups: [group(3, 'OpenAI 特价', 'openai', 0.08, ['gpt-5.5', 'gpt-6.1', 'gpt-6.2', 'gpt-6.2-mini'])],
+    })
+    const wrapper = mountPreview()
+    await flushPromises()
+
+    const preview = wrapper.get('[data-testid="lowest-gpt-group"]')
+    expect(preview.text()).toContain('gpt-6.2')
+    expect(preview.text()).toContain('gpt-6.2-mini')
+    expect(preview.text()).toContain('gpt-6.1')
+    expect(preview.text()).not.toContain('gpt-5.5')
+    expect(preview.findAll('article')).toHaveLength(3)
     wrapper.unmount()
   })
 
@@ -81,7 +114,7 @@ describe('HomePricingPreview', () => {
     await flushPromises()
 
     expect(wrapper.text()).toContain('modelPlaza.loadFailed')
-    expect(wrapper.find('[data-testid="group"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="lowest-gpt-group"]').exists()).toBe(false)
     wrapper.unmount()
   })
 
@@ -91,7 +124,7 @@ describe('HomePricingPreview', () => {
     await flushPromises()
 
     expect(wrapper.text()).toContain('homePricing.gptEmptyTitle')
-    expect(wrapper.find('[data-testid="group"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="lowest-gpt-group"]').exists()).toBe(false)
     wrapper.unmount()
   })
 
@@ -103,11 +136,11 @@ describe('HomePricingPreview', () => {
       .mockResolvedValue({ description: '', groups: [group(4, 'OpenAI 闪购', 'openai', 0.03, ['gpt-5'])] })
     const wrapper = mountPreview()
     await flushPromises()
-    expect(wrapper.get('[data-testid="group"]').text()).toContain('OpenAI 特价')
+    expect(wrapper.get('[data-testid="lowest-gpt-group"]').text()).toContain('OpenAI 特价')
 
     await vi.advanceTimersByTimeAsync(5 * 60 * 1000)
     await flushPromises()
-    expect(wrapper.get('[data-testid="group"]').text()).toContain('OpenAI 闪购')
+    expect(wrapper.get('[data-testid="lowest-gpt-group"]').text()).toContain('OpenAI 闪购')
 
     wrapper.unmount()
     await vi.advanceTimersByTimeAsync(5 * 60 * 1000)
@@ -124,8 +157,11 @@ describe('HomePricingPreview', () => {
     await vi.advanceTimersByTimeAsync(5 * 60 * 1000)
     await flushPromises()
 
-    expect(wrapper.get('[data-testid="group"]').text()).toContain('OpenAI 特价')
+    expect(wrapper.get('[data-testid="lowest-gpt-group"]').text()).toContain('OpenAI 特价')
     expect(wrapper.get('[role="status"]').text()).toContain('homePricing.refreshFailed')
     wrapper.unmount()
   })
 })
+
+
+

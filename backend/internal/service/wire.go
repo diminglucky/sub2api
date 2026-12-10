@@ -52,8 +52,44 @@ func ProvideUpdateService(cache UpdateCache, githubClient GitHubReleaseClient, b
 // It must use the persistent constructor: the announcement email worker only
 // starts when the batch repository is present, otherwise queued announcement
 // campaigns are written to the database and never delivered.
-func ProvideEmailQueueService(emailService *EmailService, batchRepo AnnouncementEmailBatchRepository) *EmailQueueService {
-	return NewPersistentEmailQueueService(emailService, batchRepo, 3)
+func ProvideEmailQueueService(emailService *EmailService, batchRepo AnnouncementEmailBatchRepository, cfg *config.Config, secretEncryptor SecretEncryptor) (*EmailQueueService, error) {
+	if cfg != nil && cfg.EmailDeliveryProvider == AnnouncementEmailDeliveryProviderKG {
+		kgClient, err := NewEmailKGClient(EmailKGConfig{
+			BaseURL:             cfg.EmailKG.BaseURL,
+			APIKey:              cfg.EmailKG.APIKey,
+			From:                cfg.EmailKG.From,
+			FromName:            cfg.EmailKG.FromName,
+			RequestTimeout:      time.Duration(cfg.EmailKG.RequestTimeoutSeconds) * time.Second,
+			PollInterval:        time.Duration(cfg.EmailKG.PollIntervalSeconds) * time.Second,
+			DailyRecipientLimit: cfg.EmailKG.DailyRecipientLimit,
+		})
+		if err != nil {
+			return nil, err
+		}
+		queue := NewPersistentEmailQueueServiceWithKG(emailService, batchRepo, kgClient, EmailKGConfig{
+			BaseURL:             cfg.EmailKG.BaseURL,
+			APIKey:              cfg.EmailKG.APIKey,
+			From:                cfg.EmailKG.From,
+			FromName:            cfg.EmailKG.FromName,
+			RequestTimeout:      time.Duration(cfg.EmailKG.RequestTimeoutSeconds) * time.Second,
+			PollInterval:        time.Duration(cfg.EmailKG.PollIntervalSeconds) * time.Second,
+			DailyRecipientLimit: cfg.EmailKG.DailyRecipientLimit,
+		}, 3)
+		queue.SetSecretEncryptor(secretEncryptor)
+		return queue, nil
+	}
+	svc := NewPersistentEmailQueueService(emailService, batchRepo, 3)
+	svc.SetSecretEncryptor(secretEncryptor)
+	svc.kgConfig = EmailKGConfig{
+		BaseURL:             cfg.EmailKG.BaseURL,
+		APIKey:              cfg.EmailKG.APIKey,
+		From:                cfg.EmailKG.From,
+		FromName:            cfg.EmailKG.FromName,
+		RequestTimeout:      time.Duration(cfg.EmailKG.RequestTimeoutSeconds) * time.Second,
+		PollInterval:        time.Duration(cfg.EmailKG.PollIntervalSeconds) * time.Second,
+		DailyRecipientLimit: cfg.EmailKG.DailyRecipientLimit,
+	}
+	return svc, nil
 }
 
 // ProvideAuthService wires the optional captcha providers into AuthService while
@@ -802,8 +838,12 @@ func ProvideOpsIngressRejectAggregator(opsRepo OpsRepository, opsService *OpsSer
 }
 
 // ProvideSettingService wires SettingService with group reader and proxy repo.
-func ProvideSettingService(scopedKeys ScopedAdminKeyRepository, settingRepo SettingRepository, groupRepo GroupRepository, proxyRepo ProxyRepository, cfg *config.Config) *SettingService {
+func ProvideSettingService(scopedKeys ScopedAdminKeyRepository, settingRepo SettingRepository, groupRepo GroupRepository, proxyRepo ProxyRepository, cfg *config.Config, secretEncryptor SecretEncryptor) *SettingService {
 	svc := NewSettingService(settingRepo, cfg)
+	svc.SetSecretEncryptor(secretEncryptor)
+	if err := svc.MigrateEmailKGAPIKeyEncryption(context.Background()); err != nil {
+		logger.LegacyPrintf("service.setting", "Warning: migrate KG API key encryption failed: %v", err)
+	}
 	svc.scopedAdminKeyRepo = scopedKeys
 	svc.SetDefaultSubscriptionGroupReader(groupRepo)
 	svc.SetProxyRepository(proxyRepo)

@@ -247,19 +247,22 @@ func (s *AnnouncementService) prepareAnnouncementEmail(ctx context.Context, anno
 	if s.emailQueue == nil {
 		return nil, ErrEmailNotConfigured
 	}
-	if _, err := s.emailQueue.GetSMTPConfig(ctx); err != nil {
-		return nil, err
-	}
 	recipients, err := s.listAnnouncementEmailRecipients(ctx, announcement.Targeting)
 	if err != nil {
 		return nil, err
 	}
+	deliveryProvider, err := s.emailQueue.PrepareAnnouncementEmailDelivery(ctx, len(recipients))
+	if err != nil {
+		return nil, err
+	}
 	return &AnnouncementEmailBatch{
-		CampaignID:  uuid.NewString(),
-		Title:       announcement.Title,
-		Content:     announcement.Content,
-		Recipients:  recipients,
-		MaxAttempts: 5,
+		CampaignID:          uuid.NewString(),
+		Title:               announcement.Title,
+		Content:             announcement.Content,
+		Recipients:          recipients,
+		DeliveryProvider:    deliveryProvider,
+		DailyRecipientLimit: s.emailQueue.AnnouncementEmailDailyRecipientLimit(ctx),
+		MaxAttempts:         5,
 	}, nil
 }
 
@@ -317,6 +320,17 @@ func (s *AnnouncementService) listAnnouncementEmailRecipients(ctx context.Contex
 	return recipients, nil
 }
 
+func (s *AnnouncementService) CountEmailRecipients(ctx context.Context, targeting AnnouncementTargeting) (int, error) {
+	normalized, err := domain.AnnouncementTargeting(targeting).NormalizeAndValidate()
+	if err != nil {
+		return 0, err
+	}
+	recipients, err := s.listAnnouncementEmailRecipients(ctx, AnnouncementTargeting(normalized))
+	if err != nil {
+		return 0, err
+	}
+	return len(recipients), nil
+}
 func announcementTargetingNeedsSubscriptions(targeting AnnouncementTargeting) bool {
 	for i := range targeting.AnyOf {
 		for j := range targeting.AnyOf[i].AllOf {

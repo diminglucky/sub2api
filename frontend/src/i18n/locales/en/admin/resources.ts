@@ -410,9 +410,23 @@ export default {
       noEmailBatches: 'No email batches yet',
       emailTotal: 'Recipients',
       emailProcessed: 'Sent',
+      emailSkipped: 'Skipped',
       emailFailed: 'Failed',
       emailAttempts: 'Attempts',
       emailNextRetry: 'Next retry',
+      emailNextCheck: 'Next status check',
+      emailProviderLabels: {
+        smtp: 'SMTP',
+        kg: 'KG batch queue'
+      },
+      emailStatusLabels: {
+        pending: 'Pending',
+        processing: 'Submitting',
+        submitted: 'Processing in queue',
+        retrying: 'Waiting to retry',
+        completed: 'Completed',
+        failed: 'Failed'
+      },
       columns: {
         title: 'Title',
         status: 'Status',
@@ -479,6 +493,11 @@ export default {
       failedToLoadReadStatus: 'Failed to load read status',
       failedToLoadEmailStatus: 'Failed to load email delivery status',
       emailQueued: 'Announcement published and email delivery queued',
+      previewingEmailRecipients: 'Counting recipients...',
+      previewEmailRecipientsFailed: 'Failed to count recipients. Please retry.',
+      emailConfirmTitle: 'Confirm announcement email',
+      emailConfirmMessage: 'Send this email to {count} matching users? This cannot be undone.',
+      emailConfirmSend: 'Send email',
       deleteConfirm: 'Are you sure you want to delete this announcement? This action cannot be undone.'
     },
 
@@ -643,3 +662,4 @@ export default {
 
     // Ops Monitoring
 }
+

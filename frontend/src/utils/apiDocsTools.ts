@@ -108,10 +108,10 @@ export const docsToolGuides: DocsToolGuide[] = [
     envKey: 'SUPERAI_API_KEY',
     install: '安装并打开 WorkBuddy。',
     configPath: 'WorkBuddy → 自定义 Chat Completions',
-    config: (baseUrl) => `Chat Completions URL: ${baseUrl}\nAPI Key: sk-...\nModel: YOUR_MODEL`,
+    config: (baseUrl) => `Chat Completions URL: ${baseUrl}/chat/completions\nAPI Key: sk-...\nModel: YOUR_MODEL`,
     run: '保存后在 WorkBuddy 中选择该模型开始对话。',
     verify: '在 WorkBuddy 中发送一条测试消息，确认请求成功。',
-    notes: 'WorkBuddy 使用 Chat Completions 协议时，URL 必须包含 /v1。'
+    notes: 'WorkBuddy 的「接口地址」必须填写完整的 /v1/chat/completions 地址，并建议选择「自定义」供应商；模型名必须来自当前 Key 的 /v1/models。'
   },
   {
     slug: 'droid-cli',

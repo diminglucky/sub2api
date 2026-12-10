@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
@@ -101,6 +102,7 @@ func TestToModelPlazaGroupDTO_UserRateAndFieldWhitelist(t *testing.T) {
 				InputPrice:  testPtr(3e-6),
 			},
 			OfficialPricing: &service.PlazaOfficialPricing{
+				Currency:       "USD",
 				InputPrice:     testPtr(3e-6),
 				CacheReadPrice: testPtr(3e-7),
 			},
@@ -135,6 +137,7 @@ func TestToModelPlazaGroupDTO_UserRateAndFieldWhitelist(t *testing.T) {
 	require.Contains(t, model, "pricing")
 	require.Contains(t, model, "official_pricing")
 	official := model["official_pricing"].(map[string]any)
+	require.Equal(t, "USD", official["currency"])
 	require.Contains(t, official, "input_price")
 	require.Contains(t, official, "cache_read_price")
 	_, has1h := official["cache_write_1h_price"]
@@ -177,6 +180,7 @@ func TestToModelPlazaGroupDTO_LongContextTiersAndBasis(t *testing.T) {
 				},
 			},
 			OfficialPricing: &service.PlazaOfficialPricing{
+				Currency:   "USD",
 				InputPrice: testPtr(2.5e-6),
 				Intervals: []service.PricingInterval{
 					{MinTokens: 0, MaxTokens: &maxTokens, TierLabel: "≤272K", InputPrice: testPtr(2.5e-6)},
@@ -283,9 +287,10 @@ func (plazaVaryGroupRepo) ListActive(context.Context) ([]service.Group, error) {
 func TestModelPlazaHandler_VaryKeepsCORSOrigin(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	h := NewModelPlazaHandler(
-		service.NewModelPlazaService(plazaVaryChannelRepo{}, plazaVaryGroupRepo{}, nil, nil, nil),
+		service.NewModelPlazaService(plazaVaryChannelRepo{}, plazaVaryGroupRepo{}, nil, nil, nil, nil),
 		nil,
 		service.NewSettingService(plazaVarySettingRepo{}, &config.Config{}),
+		nil,
 	)
 	r := gin.New()
 	r.Use(middleware.CORS(config.CORSConfig{AllowedOrigins: []string{"https://a.example", "https://b.example"}}))
@@ -304,4 +309,73 @@ func TestModelPlazaHandler_VaryKeepsCORSOrigin(t *testing.T) {
 		// 共享缓存需同时按来源与语言区分，否则 A 来源的响应可能被复用给 B。
 		require.Equal(t, []string{"Origin", "Accept-Language"}, w.Header().Values("Vary"))
 	}
+}
+
+func TestBuildModelPlazaSummariesMergesGroupsAndUserPerformance(t *testing.T) {
+	ttft := int64(850)
+	duration := int64(12000)
+	tps := 24.8
+	seriesRate := 1.0
+	groups := []modelPlazaGroup{
+		{ID: 1, Platform: "openai", Models: []modelPlazaModel{{Name: "GPT-5.6", Platform: "openai"}}},
+		{ID: 2, Platform: "openai", Models: []modelPlazaModel{{Name: "gpt-5.6", Platform: "openai"}}},
+	}
+	performance := []service.ChannelMonitorV2UserModelRow{{
+		Platform: "openai",
+		Model:    "gpt-5.6",
+		Metrics: service.ChannelMonitorV2Metric{
+			SuccessRate: 0.99,
+			TTFT:        service.ChannelMonitorV2Latency{P50Ms: &ttft},
+			Duration:    service.ChannelMonitorV2Latency{P50Ms: &duration},
+		},
+		AvgTPS: &tps,
+		RecentSuccessSeries: []service.ChannelMonitorV2UserSuccessPoint{{
+			BucketStart: time.Date(2026, 12, 10, 1, 0, 0, 0, time.UTC),
+			SuccessRate: &seriesRate,
+		}},
+		GroupMetrics: []service.ChannelMonitorV2UserModelGroupMetrics{
+			{
+				GroupID: 1,
+				Metrics: service.ChannelMonitorV2Metric{
+					SuccessRate: 0.98,
+					TTFT:        service.ChannelMonitorV2Latency{P50Ms: &ttft},
+					Duration:    service.ChannelMonitorV2Latency{P50Ms: &duration},
+				},
+				AvgTPS: &tps,
+				RecentSuccessSeries: []service.ChannelMonitorV2UserSuccessPoint{{
+					BucketStart: time.Date(2026, 12, 10, 1, 0, 0, 0, time.UTC),
+					SuccessRate: &seriesRate,
+				}},
+			},
+			{
+				GroupID: 2,
+				Metrics: service.ChannelMonitorV2Metric{SuccessRate: 0.95},
+				AvgTPS:  &tps,
+			},
+		},
+	}}
+
+	got := buildModelPlazaSummaries(groups, performance, "24h")
+	require.Len(t, got, 1)
+	require.Equal(t, "GPT-5.6", got[0].Name)
+	require.Equal(t, []int64{1, 2}, got[0].GroupIDs)
+	require.NotNil(t, got[0].Performance)
+	require.Equal(t, "24h", got[0].Performance.Window)
+	require.InDelta(t, 0.99, got[0].Performance.SuccessRate, 0.0001)
+	encoded, err := json.Marshal(got)
+	require.NoError(t, err)
+	require.NotContains(t, string(encoded), "active_users")
+	require.InDelta(t, 0.99, got[0].Performance.SuccessRate, 0.0001)
+	require.Equal(t, ttft, *got[0].Performance.TTFTP50Ms)
+	require.Equal(t, duration, *got[0].Performance.DurationP50Ms)
+	require.Equal(t, tps, *got[0].Performance.AvgTPS)
+	require.Len(t, got[0].Performance.RecentSuccessSeries, 1)
+	require.Equal(t, 1.0, *got[0].Performance.RecentSuccessSeries[0].SuccessRate)
+	require.Len(t, got[0].PerformanceByGroup, 2)
+	require.Equal(t, int64(1), got[0].PerformanceByGroup[0].GroupID)
+	require.InDelta(t, 0.98, got[0].PerformanceByGroup[0].SuccessRate, 0.0001)
+	require.Len(t, got[0].PerformanceByGroup[0].RecentSuccessSeries, 1)
+	require.Equal(t, int64(2), got[0].PerformanceByGroup[1].GroupID)
+	require.InDelta(t, 0.95, got[0].PerformanceByGroup[1].SuccessRate, 0.0001)
+	require.Contains(t, string(encoded), "performance_by_group")
 }

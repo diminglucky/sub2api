@@ -169,6 +169,9 @@ func (s *SettingService) InitializeDefaultSettings(ctx context.Context) error {
 		SettingKeyForceEmailOnThirdPartySignup:              "false",
 		SettingKeySMTPPort:                                  "587",
 		SettingKeySMTPUseTLS:                                "false",
+		SettingKeyEmailKGRequestTimeoutSeconds:              "30",
+		SettingKeyEmailKGPollIntervalSeconds:                "30",
+		SettingKeyEmailKGDailyRecipientLimit:                "0",
 		// Model fallback defaults
 		SettingKeyEnableModelFallback:      "false",
 		SettingKeyFallbackModelAnthropic:   "claude-3-5-sonnet-20241022",
@@ -358,6 +361,45 @@ func resolveRegionBlockSettings(settings map[string]string, fallback config.Regi
 func (s *SettingService) parseSettings(settings map[string]string) *SystemSettings {
 	regionBlockFallback := s.regionBlockFallback()
 	regionBlock := resolveRegionBlockSettings(settings, regionBlockFallback)
+	emailDeliveryProvider := AnnouncementEmailDeliveryProviderSMTP
+	emailKGBaseURL := ""
+	emailKGAPIKey := ""
+	emailKGFrom := ""
+	emailKGFromName := ""
+	if s != nil && s.cfg != nil {
+		if strings.TrimSpace(s.cfg.EmailDeliveryProvider) != "" {
+			emailDeliveryProvider = strings.TrimSpace(s.cfg.EmailDeliveryProvider)
+		}
+		emailKGBaseURL = strings.TrimSpace(s.cfg.EmailKG.BaseURL)
+		emailKGAPIKey = strings.TrimSpace(s.cfg.EmailKG.APIKey)
+		emailKGFrom = strings.TrimSpace(s.cfg.EmailKG.From)
+		emailKGFromName = strings.TrimSpace(s.cfg.EmailKG.FromName)
+	}
+	if raw, ok := settings[SettingKeyEmailDeliveryProvider]; ok {
+		emailDeliveryProvider = strings.TrimSpace(raw)
+	}
+	if raw, ok := settings[SettingKeyEmailKGBaseURL]; ok {
+		emailKGBaseURL = strings.TrimSpace(raw)
+	}
+	if raw, ok := settings[SettingKeyEmailKGAPIKey]; ok && strings.TrimSpace(raw) != "" {
+		decrypted, decryptErr := decryptSettingSecret(s.secretEncryptor, raw)
+		if decryptErr != nil {
+			slog.Error("failed to decrypt KG API key setting", "error", decryptErr)
+			emailKGAPIKey = ""
+		} else {
+			emailKGAPIKey = decrypted
+		}
+	}
+	if raw, ok := settings[SettingKeyEmailKGFrom]; ok {
+		emailKGFrom = strings.TrimSpace(raw)
+	}
+	if raw, ok := settings[SettingKeyEmailKGFromName]; ok {
+		emailKGFromName = strings.TrimSpace(raw)
+	}
+	emailDeliveryProvider = strings.ToLower(strings.TrimSpace(emailDeliveryProvider))
+	if emailDeliveryProvider == "" {
+		emailDeliveryProvider = AnnouncementEmailDeliveryProviderSMTP
+	}
 	emailVerifyEnabled := settings[SettingKeyEmailVerifyEnabled] == "true"
 	loginAgreementDocuments := parseLoginAgreementDocuments(settings[SettingKeyLoginAgreementDocuments])
 	loginAgreementUpdatedAt := strings.TrimSpace(settings[SettingKeyLoginAgreementUpdatedAt])
@@ -408,6 +450,12 @@ func (s *SettingService) parseSettings(settings map[string]string) *SystemSettin
 		SMTPFromName:                           settings[SettingKeySMTPFromName],
 		SMTPUseTLS:                             settings[SettingKeySMTPUseTLS] == "true",
 		SMTPPasswordConfigured:                 settings[SettingKeySMTPPassword] != "",
+		EmailDeliveryProvider:                  emailDeliveryProvider,
+		EmailKGBaseURL:                         emailKGBaseURL,
+		EmailKGAPIKey:                          emailKGAPIKey,
+		EmailKGAPIKeyConfigured:                emailKGAPIKey != "",
+		EmailKGFrom:                            emailKGFrom,
+		EmailKGFromName:                        emailKGFromName,
 		RegionBlockEnabled:                     regionBlock.Enabled,
 		RegionBlockBlockedCountries:            regionBlock.BlockedCountries,
 		RegionBlockHosts:                       regionBlock.Hosts,
@@ -454,6 +502,19 @@ func (s *SettingService) parseSettings(settings map[string]string) *SystemSettin
 		result.SMTPPort = port
 	} else {
 		result.SMTPPort = 587
+	}
+	if timeout, err := strconv.Atoi(settings[SettingKeyEmailKGRequestTimeoutSeconds]); err == nil && timeout > 0 {
+		result.EmailKGRequestTimeoutSeconds = timeout
+	} else {
+		result.EmailKGRequestTimeoutSeconds = 30
+	}
+	if interval, err := strconv.Atoi(settings[SettingKeyEmailKGPollIntervalSeconds]); err == nil && interval > 0 {
+		result.EmailKGPollIntervalSeconds = interval
+	} else {
+		result.EmailKGPollIntervalSeconds = 30
+	}
+	if limit, err := strconv.Atoi(settings[SettingKeyEmailKGDailyRecipientLimit]); err == nil && limit >= 0 {
+		result.EmailKGDailyRecipientLimit = limit
 	}
 
 	if concurrency, err := strconv.Atoi(settings[SettingKeyDefaultConcurrency]); err == nil {

@@ -128,6 +128,23 @@ func TestAnnouncementServiceEmailRecipientsRespectTargetingAndDeduplicate(t *tes
 	require.True(t, *userRepo.includeSubscriptions)
 }
 
+func TestAnnouncementServiceCountsEmailRecipientsWithoutReturningAddresses(t *testing.T) {
+	userRepo := &announcementEmailUserRepoStub{users: []User{
+		{ID: 1, Email: "one@example.com", Status: StatusActive, Balance: 20},
+		{ID: 2, Email: "two@example.com", Status: StatusActive, Balance: 30},
+		{ID: 3, Email: "low@example.com", Status: StatusActive, Balance: 1},
+	}}
+	svc := NewAnnouncementService(nil, nil, userRepo, nil, nil)
+	targeting := AnnouncementTargeting{AnyOf: []AnnouncementConditionGroup{
+		{AllOf: []AnnouncementCondition{{Type: AnnouncementConditionTypeBalance, Operator: AnnouncementOperatorGT, Value: 10}}},
+	}}
+
+	count, err := svc.CountEmailRecipients(context.Background(), targeting)
+
+	require.NoError(t, err)
+	require.Equal(t, 2, count)
+}
+
 func TestAnnouncementServiceEmailRequiresActiveStatus(t *testing.T) {
 	svc := NewAnnouncementService(&announcementRepoStub{}, nil, nil, nil, nil)
 

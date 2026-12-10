@@ -4,7 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"sort"
+	"strings"
 	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/lib/pq"
 )
 
 // Platform is derived from group/account (usage_logs has no provider column on upstream schema).
@@ -161,6 +166,328 @@ func (r *channelMonitorV2Repository) RecomputeRange(ctx context.Context, start, 
 		return err
 	}
 	return nil
+}
+
+const (
+	channelMonitorV2IncrementalFactChunk  = 60
+	channelMonitorV2IncrementalErrorLimit = 6 * time.Hour
+)
+
+// RecomputeChangedMinutes is the normal 5-minute refresh path. It consumes only
+// source rows newer than the durable usage/error ID high-water marks, rewrites
+// only the minute buckets touched by those rows, then refreshes the containing
+// fixed rollups. A row inserted late is still found because discovery uses the
+// monotonic source ID rather than only created_at.
+func (r *channelMonitorV2Repository) RecomputeChangedMinutes(ctx context.Context, until time.Time) (int, error) {
+	until = until.UTC().Truncate(time.Minute)
+	wm, err := r.GetAggregationWatermark(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("load incremental watermark: %w", err)
+	}
+	if wm == nil {
+		wm = &service.ChannelMonitorV2AggregationWatermark{}
+	}
+
+	cutoff := channelMonitorV2RetentionCutoff(until, channelMonitorV2MaxRetention())
+	usage, err := r.loadChangedSourceRows(ctx, "usage_logs", wm.UsageLogID, cutoff, until)
+	if err != nil {
+		return 0, fmt.Errorf("load new usage rows: %w", err)
+	}
+	errChanges, err := r.loadChangedSourceRows(ctx, "ops_error_logs", wm.ErrorLogID, cutoff, until)
+	if err != nil {
+		return 0, fmt.Errorf("load new error rows: %w", err)
+	}
+
+	if len(usage.minutes) > 0 {
+		for _, chunk := range channelMonitorV2MinuteChunks(usage.minutes) {
+			if err := r.recomputeUsageMinuteChunk(ctx, chunk); err != nil {
+				return 0, err
+			}
+		}
+	}
+
+	errorMinutes := channelMonitorV2ErrorLookbackMinutes(errChanges.minutes, until)
+	if len(errorMinutes) > 0 {
+		errorStart := errorMinutes[0]
+		errorEnd := errorMinutes[len(errorMinutes)-1].Add(time.Minute)
+		if err := r.recomputeErrorRange(ctx, errorStart, errorEnd); err != nil {
+			return 0, err
+		}
+	}
+
+	affected := mergeChangedMinuteBuckets(usage.minutes, errorMinutes)
+	if len(affected) == 0 {
+		if err := r.updateIncrementalWatermark(ctx, until, until, usage.maxID, errChanges.maxID, false); err != nil {
+			return 0, err
+		}
+		return 0, nil
+	}
+	if err := r.finalizeIncrementalRefresh(ctx, affected[0], affected[len(affected)-1].Add(time.Minute), until, usage.maxID, errChanges.maxID); err != nil {
+		return 0, err
+	}
+	return len(affected), nil
+}
+
+type channelMonitorV2SourceChanges struct {
+	minutes []time.Time
+	maxID   int64
+}
+
+func (r *channelMonitorV2Repository) loadChangedSourceRows(
+	ctx context.Context,
+	table string,
+	afterID int64,
+	cutoff, until time.Time,
+) (channelMonitorV2SourceChanges, error) {
+	out := channelMonitorV2SourceChanges{maxID: afterID}
+	maxSQL := fmt.Sprintf(`SELECT COALESCE(MAX(id), $1) FROM %s WHERE id > $1 AND created_at < $2`, table)
+	if err := r.db.QueryRowContext(ctx, maxSQL, afterID, until).Scan(&out.maxID); err != nil {
+		return out, err
+	}
+	minutesSQL := fmt.Sprintf(`
+		SELECT DISTINCT date_trunc('minute', created_at) AS bucket_start
+		FROM %s
+		WHERE id > $1 AND created_at >= $2 AND created_at < $3
+		ORDER BY bucket_start`, table)
+	rows, err := r.db.QueryContext(ctx, minutesSQL, afterID, cutoff, until)
+	if err != nil {
+		return out, err
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var minute time.Time
+		if err := rows.Scan(&minute); err != nil {
+			return out, err
+		}
+		out.minutes = append(out.minutes, minute.UTC().Truncate(time.Minute))
+	}
+	if err := rows.Err(); err != nil {
+		return out, err
+	}
+	out.minutes = mergeChangedMinuteBuckets(out.minutes)
+	return out, nil
+}
+
+func channelMonitorV2ErrorLookbackMinutes(errorMinutes []time.Time, until time.Time) []time.Time {
+	if len(errorMinutes) == 0 {
+		return nil
+	}
+	start := errorMinutes[0].Add(-90 * time.Minute)
+	floor := until.Add(-channelMonitorV2IncrementalErrorLimit).Truncate(time.Minute)
+	if start.Before(floor) {
+		start = floor
+	}
+	end := errorMinutes[len(errorMinutes)-1].Add(time.Minute)
+	if end.After(until) {
+		end = until
+	}
+	out := make([]time.Time, 0, int(end.Sub(start)/time.Minute)+1)
+	for minute := start; minute.Before(end); minute = minute.Add(time.Minute) {
+		out = append(out, minute)
+	}
+	return out
+}
+
+func channelMonitorV2MinuteChunks(minutes []time.Time) [][]time.Time {
+	if len(minutes) == 0 {
+		return nil
+	}
+	out := make([][]time.Time, 0)
+	current := make([]time.Time, 0, channelMonitorV2IncrementalFactChunk)
+	for _, minute := range minutes {
+		if len(current) > 0 && (len(current) >= channelMonitorV2IncrementalFactChunk || minute.Sub(current[0]) >= time.Hour) {
+			out = append(out, current)
+			current = make([]time.Time, 0, channelMonitorV2IncrementalFactChunk)
+		}
+		current = append(current, minute)
+	}
+	if len(current) > 0 {
+		out = append(out, current)
+	}
+	return out
+}
+
+func mergeChangedMinuteBuckets(groups ...[]time.Time) []time.Time {
+	seen := map[time.Time]struct{}{}
+	out := make([]time.Time, 0)
+	for _, group := range groups {
+		for _, minute := range group {
+			minute = minute.UTC().Truncate(time.Minute)
+			if _, ok := seen[minute]; ok {
+				continue
+			}
+			seen[minute] = struct{}{}
+			out = append(out, minute)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Before(out[j]) })
+	return out
+}
+
+func (r *channelMonitorV2Repository) recomputeUsageMinuteChunk(ctx context.Context, minutes []time.Time) (err error) {
+	windowStart := minutes[0]
+	windowEnd := minutes[len(minutes)-1].Add(time.Minute)
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			_ = tx.Rollback()
+		}
+	}()
+
+	if _, err = tx.ExecContext(ctx, `
+		UPDATE channel_monitor_v2_metrics_1m
+		SET success_requests = 0, input_tokens = 0, output_tokens = 0,
+		    cache_creation_tokens = 0, cache_read_tokens = 0,
+		    ttft_sum_ms = 0, ttft_count = 0, duration_sum_ms = 0,
+		    duration_count = 0, computed_at = NOW()
+		WHERE bucket_start = ANY($1::timestamptz[])`, pq.Array(minutes)); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `
+		UPDATE channel_monitor_v2_user_metrics_1m
+		SET success_requests = 0, input_tokens = 0, output_tokens = 0,
+		    cache_creation_tokens = 0, cache_read_tokens = 0,
+		    ttft_sum_ms = 0, ttft_count = 0, duration_sum_ms = 0,
+		    duration_count = 0, computed_at = NOW()
+		WHERE bucket_start = ANY($1::timestamptz[])`, pq.Array(minutes)); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `DELETE FROM channel_monitor_v2_latency_histograms_1m WHERE bucket_start = ANY($1::timestamptz[])`, pq.Array(minutes)); err != nil {
+		return err
+	}
+
+	usageSQL := strings.Replace(
+		fmt.Sprintf(channelMonitorV2UsageMetricsSQL, channelMonitorV2PlatformSQL, channelMonitorV2ModelSQL),
+		"WHERE ul.created_at >= $1 AND ul.created_at < $2",
+		"WHERE ul.created_at >= $2 AND ul.created_at < $3 AND date_trunc('minute', ul.created_at) = ANY($1::timestamptz[])",
+		1,
+	) + `
+	ON CONFLICT (bucket_start, platform, group_id, model) DO UPDATE SET
+	  success_requests = EXCLUDED.success_requests,
+	  input_tokens = EXCLUDED.input_tokens,
+	  output_tokens = EXCLUDED.output_tokens,
+	  cache_creation_tokens = EXCLUDED.cache_creation_tokens,
+	  cache_read_tokens = EXCLUDED.cache_read_tokens,
+	  ttft_sum_ms = EXCLUDED.ttft_sum_ms,
+	  ttft_count = EXCLUDED.ttft_count,
+	  duration_sum_ms = EXCLUDED.duration_sum_ms,
+	  duration_count = EXCLUDED.duration_count,
+	  computed_at = NOW()`
+	if _, err = tx.ExecContext(ctx, usageSQL, pq.Array(minutes), windowStart, windowEnd); err != nil {
+		return fmt.Errorf("incremental channel monitor v2 usage: %w", err)
+	}
+
+	userSQL := strings.Replace(
+		fmt.Sprintf(channelMonitorV2UserMetricsSQL, channelMonitorV2PlatformSQL, channelMonitorV2ModelSQL),
+		"WHERE ul.created_at >= $1 AND ul.created_at < $2 AND ul.user_id IS NOT NULL",
+		"WHERE ul.created_at >= $2 AND ul.created_at < $3 AND date_trunc('minute', ul.created_at) = ANY($1::timestamptz[]) AND ul.user_id IS NOT NULL",
+		1,
+	) + `
+	ON CONFLICT (bucket_start, platform, group_id, model, user_id) DO UPDATE SET
+	  success_requests = EXCLUDED.success_requests,
+	  input_tokens = EXCLUDED.input_tokens,
+	  output_tokens = EXCLUDED.output_tokens,
+	  cache_creation_tokens = EXCLUDED.cache_creation_tokens,
+	  cache_read_tokens = EXCLUDED.cache_read_tokens,
+	  ttft_sum_ms = EXCLUDED.ttft_sum_ms,
+	  ttft_count = EXCLUDED.ttft_count,
+	  duration_sum_ms = EXCLUDED.duration_sum_ms,
+	  duration_count = EXCLUDED.duration_count,
+	  computed_at = NOW()`
+	if _, err = tx.ExecContext(ctx, userSQL, pq.Array(minutes), windowStart, windowEnd); err != nil {
+		return fmt.Errorf("incremental channel monitor v2 users: %w", err)
+	}
+
+	histSQL := strings.Replace(
+		fmt.Sprintf(channelMonitorV2HistogramSQL, channelMonitorV2PlatformSQL, channelMonitorV2ModelSQL, channelMonitorV2HistogramBoundSQL("latency.value_ms")),
+		"WHERE ul.created_at >= $1 AND ul.created_at < $2",
+		"WHERE ul.created_at >= $2 AND ul.created_at < $3 AND date_trunc('minute', ul.created_at) = ANY($1::timestamptz[])",
+		1,
+	)
+	if _, err = tx.ExecContext(ctx, histSQL, pq.Array(minutes), windowStart, windowEnd); err != nil {
+		return fmt.Errorf("incremental channel monitor v2 histograms: %w", err)
+	}
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (r *channelMonitorV2Repository) recomputeErrorRange(ctx context.Context, start, end time.Time) (err error) {
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			_ = tx.Rollback()
+		}
+	}()
+	if _, err = tx.ExecContext(ctx, `
+		UPDATE channel_monitor_v2_metrics_1m
+		SET error_requests = 0, upstream_affected_requests = 0,
+		    upstream_attempt_count = 0, computed_at = NOW()
+		WHERE bucket_start >= $1 AND bucket_start < $2`, start, end); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `
+		UPDATE channel_monitor_v2_user_metrics_1m
+		SET error_requests = 0, computed_at = NOW()
+		WHERE bucket_start >= $1 AND bucket_start < $2`, start, end); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `DELETE FROM channel_monitor_v2_error_metrics_1m WHERE bucket_start >= $1 AND bucket_start < $2`, start, end); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, channelMonitorV2ErrorAggregationSQL, start, end); err != nil {
+		return fmt.Errorf("incremental channel monitor v2 errors: %w", err)
+	}
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (r *channelMonitorV2Repository) finalizeIncrementalRefresh(
+	ctx context.Context,
+	start, end, until time.Time,
+	usageLogID, errorLogID int64,
+) (err error) {
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			_ = tx.Rollback()
+		}
+	}()
+	if err = r.recomputeFixedRollups(ctx, tx, start, end); err != nil {
+		return err
+	}
+	if err = r.pruneChannelMonitorV2Retention(ctx, tx, until); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, channelMonitorV2IncrementalWatermarkSQL, start, until, usageLogID, errorLogID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (r *channelMonitorV2Repository) updateIncrementalWatermark(
+	ctx context.Context,
+	start, until time.Time,
+	usageLogID, errorLogID int64,
+	withRollup bool,
+) error {
+	if withRollup {
+		return r.finalizeIncrementalRefresh(ctx, start, until, until, usageLogID, errorLogID)
+	}
+	_, err := r.db.ExecContext(ctx, channelMonitorV2IncrementalWatermarkSQL, start, until, usageLogID, errorLogID)
+	return err
 }
 
 const channelMonitorV2UsageMetricsSQL = `
@@ -347,6 +674,19 @@ ON CONFLICT (id) DO UPDATE SET
   data_through = GREATEST(COALESCE(channel_monitor_v2_watermarks.data_through, EXCLUDED.data_through), EXCLUDED.data_through),
   last_successful_at = NOW(),
   backfill_cursor = LEAST(COALESCE(channel_monitor_v2_watermarks.backfill_cursor, EXCLUDED.backfill_cursor), EXCLUDED.backfill_cursor),
+  updated_at = NOW()`
+
+const channelMonitorV2IncrementalWatermarkSQL = `
+INSERT INTO channel_monitor_v2_watermarks (
+  id, usage_coverage_start, error_coverage_start, data_through,
+  last_successful_at, backfill_cursor, usage_log_id, error_log_id, updated_at
+)
+VALUES (1, $1, $1, $2, NOW(), $1, $3, $4, NOW())
+ON CONFLICT (id) DO UPDATE SET
+  data_through = GREATEST(COALESCE(channel_monitor_v2_watermarks.data_through, EXCLUDED.data_through), EXCLUDED.data_through),
+  last_successful_at = NOW(),
+  usage_log_id = GREATEST(channel_monitor_v2_watermarks.usage_log_id, EXCLUDED.usage_log_id),
+  error_log_id = GREATEST(channel_monitor_v2_watermarks.error_log_id, EXCLUDED.error_log_id),
   updated_at = NOW()`
 
 var channelMonitorV2FixedRollupSeconds = []int{300, 3600, 43200, 86400}

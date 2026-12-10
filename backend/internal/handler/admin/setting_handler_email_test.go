@@ -4,8 +4,11 @@ package admin
 
 import (
 	"bytes"
+	"encoding/base64"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -55,4 +58,42 @@ func TestSendTestEmailRequestPreservesUseTLSOmissionSemantics(t *testing.T) {
 
 	require.True(t, resolveSMTPUseTLS(omitted.SMTPUseTLS, saved))
 	require.False(t, resolveSMTPUseTLS(explicitFalse.SMTPUseTLS, saved))
+}
+
+type handlerSettingEncryptor struct{}
+
+func (handlerSettingEncryptor) Encrypt(plaintext string) (string, error) {
+	return base64.StdEncoding.EncodeToString([]byte(plaintext)), nil
+}
+
+func (handlerSettingEncryptor) Decrypt(ciphertext string) (string, error) {
+	raw, err := base64.StdEncoding.DecodeString(ciphertext)
+	if err != nil {
+		return "", errors.New("not encrypted")
+	}
+	return string(raw), nil
+}
+
+func TestUpdateSettingsPersistsKGDeliveryConfigWithoutReturningAPIKey(t *testing.T) {
+	h, repo := newStepUpSwitchTestHandler(t, map[string]string{})
+	h.settingService.SetSecretEncryptor(handlerSettingEncryptor{})
+	rec := doUpdateSettings(t, h, map[string]any{
+		"registration_enabled":             true,
+		"email_delivery_provider":          "kg",
+		"email_kg_base_url":                "https://kg.example.com",
+		"email_kg_api_key":                 "ekapp_test_secret",
+		"email_kg_from":                    "sender@example.com",
+		"email_kg_from_name":               "SuperAI",
+		"email_kg_request_timeout_seconds": 45,
+		"email_kg_poll_interval_seconds":   60,
+		"email_kg_daily_recipient_limit":   300,
+	}, nil)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, "kg", repo.values[service.SettingKeyEmailDeliveryProvider])
+	require.Equal(t, "https://kg.example.com", repo.values[service.SettingKeyEmailKGBaseURL])
+	require.True(t, strings.HasPrefix(repo.values[service.SettingKeyEmailKGAPIKey], "enc:v1:"))
+	require.NotContains(t, repo.values[service.SettingKeyEmailKGAPIKey], "ekapp_test_secret")
+	require.NotContains(t, rec.Body.String(), "ekapp_test_secret")
+	require.Contains(t, rec.Body.String(), `"email_kg_api_key_configured":true`)
 }

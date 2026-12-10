@@ -270,6 +270,16 @@ const (
 	SettingKeySMTPFromName = "smtp_from_name" // 发件人名称
 	SettingKeySMTPUseTLS   = "smtp_use_tls"   // 是否使用TLS
 
+	// 公告邮件投递通道（后台可动态切换，数据库配置优先于 config.yaml）
+	SettingKeyEmailDeliveryProvider        = "email_delivery_provider"
+	SettingKeyEmailKGBaseURL               = "email_kg_base_url"
+	SettingKeyEmailKGAPIKey                = "email_kg_api_key"
+	SettingKeyEmailKGFrom                  = "email_kg_from"
+	SettingKeyEmailKGFromName              = "email_kg_from_name"
+	SettingKeyEmailKGRequestTimeoutSeconds = "email_kg_request_timeout_seconds"
+	SettingKeyEmailKGPollIntervalSeconds   = "email_kg_poll_interval_seconds"
+	SettingKeyEmailKGDailyRecipientLimit   = "email_kg_daily_recipient_limit"
+
 	// 地区访问限制（后台可改；数据库为空时回落到 config.yaml 的 security.region_block）
 	SettingKeyRegionBlockEnabled          = "region_block_enabled"           // 是否启用网页地区拦截
 	SettingKeyRegionBlockBlockedCountries = "region_block_blocked_countries" // 屏蔽的国家/地区码（JSON 数组）

@@ -139,6 +139,7 @@ Add an optional top-level `models[]` field for model-first consumers. Existing c
       "group_ids": [1, 3],
       "performance": {
         "window": "24h",
+        "active_users": 100,
         "success_rate": 0.9975,
         "ttft_p50_ms": 860,
         "duration_p50_ms": 12300
@@ -158,20 +159,34 @@ Rules:
 
 ### Performance source
 
-- Reuse `ChannelMonitorV2Service.Models`.
-- Use a fixed `24h` window for the first version.
-- Build the monitor filter from the same visible groups used by model plaza filtering.
-- For anonymous and ordinary authenticated callers, use non-admin mode so existing redaction and privacy rules apply.
-- For admins viewing the embedded plaza, admin data remains admin-only.
-- Join monitor rows to aggregated models by `(platform, model)`, case-insensitively.
+- Add a model-plaza-specific user summary query over the existing Channel Monitor V2 user rollups.
+- Count only real non-admin users (`users.role <> 'admin'`) with gateway usage logs.
+- Use the same visible group scope as the model plaza.
+- Use the selected `24h`, `7d`, or `30d` window; default to `24h`.
+- The query must not read raw `usage_logs`; it reads `channel_monitor_v2_user_metrics_rollup` and `channel_monitor_v2_latency_histograms_rollup`.
+- Count active users with `COUNT(DISTINCT user_id)` over the selected window.
+- Aggregate success counters and latency sums/counts incrementally from rollups.
+- Compute percentiles from the merged latency histogram; never average precomputed averages.
+- Join summary rows to aggregated models by `(platform, model)`, case-insensitively.
 - If the monitor service is unavailable or returns an error, model plaza must still render pricing and show missing performance instead of failing the page.
+
+### Performance fields
+
+- `active_users`: distinct non-admin users with usage in the window.
+- `success_rate`: aggregate user request success rate.
+- `ttft_p50_ms`: P50 first-token latency across user requests.
+- `duration_p50_ms`: P50 total duration across user requests.
+- `window`: the selected window (`24h`, `7d`, or `30d`).
+
+Counters and duration sums may be reused incrementally. Active users must remain a distinct count; they must not be calculated by summing per-bucket user totals. The first version uses exact distinct counts and a short response cache. HLL or another approximate sketch is a later optimization only if the measured query cost becomes material.
 
 ### Visibility and privacy
 
 - Do not expose models from groups unavailable to the current viewer.
-- Do not add a performance query parameter that could bypass existing group scoping.
-- Keep the fixed 24-hour window and display it in the UI.
-- Do not show throughput or absolute volume.
+- Do not add a performance query parameter that can bypass existing group scoping.
+- Do not expose absolute request, token, RPM, TPM, or latency sample-count volume.
+- Cache public model performance for 60 seconds per window plus visible-group scope, so opening the plaza does not repeatedly aggregate rollups.
+- The aggregator remains incremental: only new data and a short trailing overlap are recomputed.
 
 ## Frontend Architecture
 

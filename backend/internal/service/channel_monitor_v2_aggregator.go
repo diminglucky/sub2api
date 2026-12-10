@@ -17,9 +17,9 @@ const (
 	channelMonitorV2RetentionMax = 90 * 24 * time.Hour
 	// First tick after upgrade prioritizes the default 90m view (with small padding).
 	channelMonitorV2BootstrapFirst = 2 * time.Hour
-	// Always refresh a small trailing window so late writes land without
-	// re-aggregating large history every tick.
-	channelMonitorV2RecentOverlap = 10 * time.Minute
+	// Normal incremental refresh cadence. The repository consumes source IDs and
+	// rewrites only changed minute/rollup buckets on each tick.
+	channelMonitorV2DefaultRefreshPeriod = 5 * time.Minute
 
 	// Gentle backfill: small adaptive chunks, never default 24h hammering.
 	// Initial historical chunk after the 2h seed.
@@ -61,6 +61,10 @@ type ChannelMonitorV2Aggregator struct {
 	nextWaitFloor time.Duration
 	// cursorLoaded is true after the first successful watermark read (or init).
 	cursorLoaded bool
+	// lastRefreshAt is the successful incremental refresh boundary. It is seeded
+	// from data_through after restart so downtime greater than one scheduler tick
+	// is still covered without falling back to a full-range recompute.
+	lastRefreshAt time.Time
 	// hasAggregated is true once any recompute in this process (or durable data) exists.
 	hasAggregated bool
 	unsub         func()
@@ -148,7 +152,7 @@ func (s *ChannelMonitorV2Aggregator) kick() {
 
 func (s *ChannelMonitorV2Aggregator) loop() {
 	for {
-		interval := time.Minute
+		interval := channelMonitorV2DefaultRefreshPeriod
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		if !s.passiveAggregationAllowed(ctx) {
 			cancel()
@@ -251,13 +255,24 @@ func (s *ChannelMonitorV2Aggregator) runOnce() {
 			return
 		}
 		s.recordBackfillSuccess(start, time.Since(started), now)
+		s.mu.Lock()
+		s.lastRefreshAt = now
+		s.mu.Unlock()
 		return
 	}
 
-	// Always refresh the trailing overlap so late usage/error writes land in 1m facts.
-	if err := s.repo.RecomputeRange(ctx, now.Add(-channelMonitorV2RecentOverlap), now); err != nil {
-		logger.LegacyPrintf("service.channel_monitor_v2", "[ChannelMonitorV2] overlap aggregation failed: %v", err)
+	// Normal refresh is source-row incremental: only IDs newer than the durable
+	// watermarks are read, and only their touched minute/rollup buckets are rewritten.
+	changedMinutes, err := s.repo.RecomputeChangedMinutes(ctx, now)
+	if err != nil {
+		logger.LegacyPrintf("service.channel_monitor_v2", "[ChannelMonitorV2] incremental aggregation failed: %v", err)
 		return
+	}
+	s.mu.Lock()
+	s.lastRefreshAt = now
+	s.mu.Unlock()
+	if changedMinutes > 0 {
+		logger.LegacyPrintf("service.channel_monitor_v2", "[ChannelMonitorV2] incremental aggregation changed_minutes=%d through=%s", changedMinutes, now.Format(time.RFC3339))
 	}
 
 	// Phase 2: walk history backward at most one chunk per tick until retention max (90d).
@@ -402,6 +417,7 @@ func (s *ChannelMonitorV2Aggregator) ensureCursor(ctx context.Context, now time.
 		}
 		if wm.HasData || !wm.DataThrough.IsZero() {
 			s.hasAggregated = true
+			s.lastRefreshAt = wm.DataThrough.UTC().Truncate(time.Minute)
 			// Legacy rows may have data_through but null backfill_cursor (older workers).
 			// Infer cursor from data_through − initial window so we do not re-bootstrap
 			// only 2h and claim zero progress forever.

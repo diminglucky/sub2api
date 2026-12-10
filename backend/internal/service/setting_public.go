@@ -512,10 +512,13 @@ func (s *SettingService) GetAvailableChannelsRuntime(ctx context.Context) Availa
 // ModelPlazaRuntime is the lightweight view of the model-plaza feature consumed
 // by the public plaza handler.
 type ModelPlazaRuntime struct {
-	Enabled     bool
-	RequireAuth bool
-	Description string
+	Enabled      bool
+	RequireAuth  bool
+	Description  string
+	USDToCNYRate float64
 }
+
+const defaultModelPlazaUSDToCNYRate = 7.2
 
 // GetModelPlazaRuntime reads the model-plaza feature switches directly from the
 // settings store. Fail-closed: on error returns Enabled=false, matching the
@@ -525,15 +528,30 @@ func (s *SettingService) GetModelPlazaRuntime(ctx context.Context) ModelPlazaRun
 		SettingKeyModelPlazaEnabled,
 		SettingKeyModelPlazaRequireAuth,
 		SettingKeyModelPlazaDescription,
+		SettingKeyUpstreamMonitorConfig,
 	})
 	if err != nil {
 		return ModelPlazaRuntime{Enabled: false}
 	}
 	return ModelPlazaRuntime{
-		Enabled:     vals[SettingKeyModelPlazaEnabled] == "true",
-		RequireAuth: vals[SettingKeyModelPlazaRequireAuth] == "true",
-		Description: vals[SettingKeyModelPlazaDescription],
+		Enabled:      vals[SettingKeyModelPlazaEnabled] == "true",
+		RequireAuth:  vals[SettingKeyModelPlazaRequireAuth] == "true",
+		Description:  vals[SettingKeyModelPlazaDescription],
+		USDToCNYRate: modelPlazaUSDToCNYRate(vals[SettingKeyUpstreamMonitorConfig]),
 	}
+}
+
+func modelPlazaUSDToCNYRate(raw string) float64 {
+	if strings.TrimSpace(raw) == "" {
+		return defaultModelPlazaUSDToCNYRate
+	}
+	var cfg struct {
+		DefaultExchangeRate float64 `json:"default_exchange_rate"`
+	}
+	if err := json.Unmarshal([]byte(raw), &cfg); err != nil || cfg.DefaultExchangeRate <= 0 || cfg.DefaultExchangeRate > 1000 {
+		return defaultModelPlazaUSDToCNYRate
+	}
+	return cfg.DefaultExchangeRate
 }
 
 // IsUserErrorViewAllowed reads the user-facing error-requests visibility switch

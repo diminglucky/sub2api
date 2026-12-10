@@ -77,7 +77,7 @@ func TestIsDeepSeekModel(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// 默认价卡（Source=LiteLLM）按官方峰谷倍率计费；分组/渠道自定义定价不叠加
+// 所有定价来源按官方峰谷倍率计费；渠道分时规则与官方倍率只应用一次
 // ---------------------------------------------------------------------------
 
 func TestCalculateCostUnified_DeepseekDefaultCardPeakMultiplier(t *testing.T) {
@@ -153,7 +153,7 @@ func TestCalculateCostUnified_DeepseekVersionedNamePeakMultiplier(t *testing.T) 
 	require.InDelta(t, offPeakTotal*2, peak.TotalCost, 1e-10)
 }
 
-func TestCalculateCostUnified_DeepseekGroupPricingNotScaledByPeak(t *testing.T) {
+func TestCalculateCostUnified_DeepseekGroupPricingScaledByPeak(t *testing.T) {
 	bs := newTestBillingService()
 	resolver := NewModelPricingResolver(nil, bs)
 
@@ -173,17 +173,20 @@ func TestCalculateCostUnified_DeepseekGroupPricingNotScaledByPeak(t *testing.T) 
 	// 分组自定义价：1000*1e-6 + 500*2e-6 + 1000*3e-9（缓存读沿用官方 flash 价）
 	groupTotal := 1000*1e-6 + 500*2e-6 + 1000*3e-9
 
-	for _, pricingAt := range []time.Time{
-		time.Date(2026, 8, 24, 12, 0, 0, 0, time.UTC), // 低谷
-		time.Date(2026, 8, 24, 2, 0, 0, 0, time.UTC),  // 高峰
+	for _, slot := range []struct {
+		at   time.Time
+		want float64
+	}{
+		{time.Date(2026, 8, 24, 12, 0, 0, 0, time.UTC), groupTotal},
+		{time.Date(2026, 8, 24, 2, 0, 0, 0, time.UTC), groupTotal * 2},
 	} {
 		cost, err := bs.CalculateCostUnified(CostInput{
 			Ctx: context.Background(), Model: "deepseek-v4-flash", Group: group,
-			Tokens: tokens, RateMultiplier: 1.0, Resolver: resolver, PricingAt: pricingAt,
+			Tokens: tokens, RateMultiplier: 1.0, Resolver: resolver, PricingAt: slot.at,
 		})
 		require.NoError(t, err)
-		require.InDelta(t, groupTotal, cost.TotalCost, 1e-10,
-			"分组自定义定价不应叠加官方峰谷倍率（pricingAt=%v）", pricingAt)
+		require.InDelta(t, slot.want, cost.TotalCost, 1e-10,
+			"分组自定义定价也必须应用 DeepSeek 峰谷倍率（pricingAt=%v）", slot.at)
 	}
 }
 
@@ -492,13 +495,14 @@ func TestDeepseekOverrideFileTokenPrices(t *testing.T) {
 			billing := NewBillingService(cfg, svc)
 			resolver := NewModelPricingResolver(nil, billing)
 			tokens := UsageTokens{InputTokens: 1000, OutputTokens: 500, CacheReadTokens: 2000}
+			peakWant := prices{tc.offPeak.input * 2, tc.offPeak.output * 2, tc.offPeak.cacheRead * 2}
 			for _, slot := range []struct {
 				name string
 				at   time.Time
 				want prices
 			}{
 				{"off peak", time.Date(2026, 8, 24, 12, 0, 0, 0, time.UTC), tc.offPeak},
-				{"peak", time.Date(2026, 8, 24, 2, 0, 0, 0, time.UTC), tc.peak},
+				{"peak", time.Date(2026, 8, 24, 2, 0, 0, 0, time.UTC), peakWant},
 			} {
 				t.Run(slot.name, func(t *testing.T) {
 					cost, err := billing.CalculateCostUnified(CostInput{
@@ -546,11 +550,73 @@ func TestDeepseekOverrideFileReloadRestoresOfficialPolicy(t *testing.T) {
 		require.InDelta(t, wantOutput, cost.OutputCost, 1e-12)
 		require.InDelta(t, wantCacheRead, cost.CacheReadCost, 1e-12)
 	}
-	check(0.002, 0.0015, 0)
+	check(0.004, 0.003, 0)
 	require.NoError(t, os.WriteFile(svc.cfg.Pricing.OverrideFile, []byte(`{"deepseek-flash":{"output_cost_per_token":0}}`), 0644))
 	svc.reloadIfCustomFilesChanged()
 	check(0.0003, 0, 0.000012)
 	require.NoError(t, os.Remove(svc.cfg.Pricing.OverrideFile))
 	svc.reloadIfCustomFilesChanged()
 	check(0.0003, 0.0006, 0.000012)
+}
+
+func TestDeepSeekTimeMultiplierCoversGroupCustomAndChannelWithoutStacking(t *testing.T) {
+	bs := newTestBillingService()
+	resolver := NewModelPricingResolver(nil, bs)
+	tokens := UsageTokens{InputTokens: 1000, OutputTokens: 500, CacheReadTokens: 1000}
+	basePricing := &ModelPricing{
+		InputPricePerToken:     1e-6,
+		OutputPricePerToken:    2e-6,
+		CacheReadPricePerToken: 1e-7,
+	}
+	offPeakAt := time.Date(2026, 8, 24, 12, 0, 0, 0, time.UTC)
+	peakAt := time.Date(2026, 8, 24, 2, 0, 0, 0, time.UTC)
+	baseTotal := 1000*1e-6 + 500*2e-6 + 1000*1e-7
+
+	run := func(resolved *ResolvedPricing, at time.Time) *CostBreakdown {
+		t.Helper()
+		cost, err := bs.calculateTokenCost(resolved, CostInput{
+			Ctx: context.Background(), Model: "deepseek-v4-flash", Tokens: tokens,
+			RateMultiplier: 1, Resolver: resolver, PricingAt: at,
+		})
+		require.NoError(t, err)
+		return cost
+	}
+
+	groupPricing := &ResolvedPricing{Mode: BillingModeToken, Source: PricingSourceGroup, BasePricing: basePricing}
+	require.InDelta(t, baseTotal, run(groupPricing, offPeakAt).TotalCost, 1e-12)
+	require.InDelta(t, baseTotal*2, run(groupPricing, peakAt).TotalCost, 1e-12,
+		"group custom pricing must still receive DeepSeek peak multiplier")
+
+	channelTimePricing := &ChannelModelPricing{
+		BillingMode: BillingModeToken,
+		TimePricing: &ChannelTimePricing{
+			Timezone: "Asia/Shanghai", WeekdaysOnly: true,
+			Periods: []ChannelTimePricingPeriod{{StartTime: "09:00", EndTime: "12:00", Multiplier: 2}},
+		},
+	}
+	channelPricing := &ResolvedPricing{
+		Mode: BillingModeToken, Source: PricingSourceChannel,
+		BasePricing: basePricing, channelPricing: channelTimePricing,
+	}
+	require.InDelta(t, baseTotal*2, run(channelPricing, peakAt).TotalCost, 1e-12,
+		"official fallback and channel time pricing must not stack to 4x")
+}
+
+func TestDeepSeekTimeMultiplierCoversPerRequestModels(t *testing.T) {
+	bs := newTestBillingService()
+	resolver := NewModelPricingResolver(nil, bs)
+	resolved := &ResolvedPricing{
+		Mode: BillingModePerRequest, Source: PricingSourceGroup,
+		DefaultPerRequestPrice: 0.01,
+	}
+	run := func(at time.Time) float64 {
+		t.Helper()
+		cost, err := bs.calculatePerRequestCost(resolved, CostInput{
+			Model: "deepseek-asr", UsageUnits: 1, RateMultiplier: 1, Resolver: resolver, PricingAt: at,
+		})
+		require.NoError(t, err)
+		return cost.TotalCost
+	}
+	require.InDelta(t, 0.01, run(time.Date(2026, 8, 24, 12, 0, 0, 0, time.UTC)), 1e-12)
+	require.InDelta(t, 0.02, run(time.Date(2026, 8, 24, 2, 0, 0, 0, time.UTC)), 1e-12)
 }

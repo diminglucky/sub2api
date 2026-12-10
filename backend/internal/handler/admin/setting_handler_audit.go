@@ -101,6 +101,30 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	if before.SMTPUseTLS != after.SMTPUseTLS {
 		changed = append(changed, "smtp_use_tls")
 	}
+	if before.EmailDeliveryProvider != after.EmailDeliveryProvider {
+		changed = append(changed, "email_delivery_provider")
+	}
+	if before.EmailKGBaseURL != after.EmailKGBaseURL {
+		changed = append(changed, "email_kg_base_url")
+	}
+	if req.EmailKGAPIKey != "" {
+		changed = append(changed, "email_kg_api_key")
+	}
+	if before.EmailKGFrom != after.EmailKGFrom {
+		changed = append(changed, "email_kg_from")
+	}
+	if before.EmailKGFromName != after.EmailKGFromName {
+		changed = append(changed, "email_kg_from_name")
+	}
+	if before.EmailKGRequestTimeoutSeconds != after.EmailKGRequestTimeoutSeconds {
+		changed = append(changed, "email_kg_request_timeout_seconds")
+	}
+	if before.EmailKGPollIntervalSeconds != after.EmailKGPollIntervalSeconds {
+		changed = append(changed, "email_kg_poll_interval_seconds")
+	}
+	if before.EmailKGDailyRecipientLimit != after.EmailKGDailyRecipientLimit {
+		changed = append(changed, "email_kg_daily_recipient_limit")
+	}
 	if before.TurnstileEnabled != after.TurnstileEnabled {
 		changed = append(changed, "turnstile_enabled")
 	}

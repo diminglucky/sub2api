@@ -407,9 +407,23 @@ export default {
       noEmailBatches: '暂无邮件批次记录',
       emailTotal: '收件人总数',
       emailProcessed: '已发送',
+      emailSkipped: '已跳过',
       emailFailed: '发送失败',
       emailAttempts: '尝试次数',
       emailNextRetry: '下次重试',
+      emailNextCheck: '下次状态检查',
+      emailProviderLabels: {
+        smtp: 'SMTP',
+        kg: 'KG 批量队列'
+      },
+      emailStatusLabels: {
+        pending: '等待发送',
+        processing: '正在提交',
+        submitted: '队列处理中',
+        retrying: '等待重试',
+        completed: '已完成',
+        failed: '失败'
+      },
       columns: {
         title: '标题',
         status: '状态',
@@ -476,6 +490,11 @@ export default {
       failedToLoadReadStatus: '加载已读情况失败',
       failedToLoadEmailStatus: '加载邮件发送状态失败',
       emailQueued: '公告已发布，邮件已加入发送队列',
+      previewingEmailRecipients: '正在统计收件人...',
+      previewEmailRecipientsFailed: '统计收件人失败，请稍后重试',
+      emailConfirmTitle: '确认发送公告邮件',
+      emailConfirmMessage: '将向 {count} 位符合条件的用户发送邮件。发送后无法撤回，是否继续？',
+      emailConfirmSend: '确认群发',
       deleteConfirm: '确定要删除该公告吗？此操作无法撤销。'
     },
 
@@ -640,3 +659,4 @@ export default {
 
     // Ops Monitoring
 }
+

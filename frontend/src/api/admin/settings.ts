@@ -527,6 +527,14 @@ export interface SystemSettings {
   smtp_from_email: string;
   smtp_from_name: string;
   smtp_use_tls: boolean;
+  email_delivery_provider: 'smtp' | 'kg';
+  email_kg_base_url: string;
+  email_kg_api_key_configured: boolean;
+  email_kg_from: string;
+  email_kg_from_name: string;
+  email_kg_request_timeout_seconds: number;
+  email_kg_poll_interval_seconds: number;
+  email_kg_daily_recipient_limit: number;
   // Region access block (web pages only; API paths are exempt)
   region_block_enabled: boolean;
   region_block_blocked_countries: string[];
@@ -884,6 +892,14 @@ export interface UpdateSettingsRequest {
   smtp_from_email?: string;
   smtp_from_name?: string;
   smtp_use_tls?: boolean;
+  email_delivery_provider?: 'smtp' | 'kg';
+  email_kg_base_url?: string;
+  email_kg_api_key?: string;
+  email_kg_from?: string;
+  email_kg_from_name?: string;
+  email_kg_request_timeout_seconds?: number;
+  email_kg_poll_interval_seconds?: number;
+  email_kg_daily_recipient_limit?: number;
   region_block_enabled?: boolean;
   region_block_blocked_countries?: string[];
   region_block_hosts?: string[];

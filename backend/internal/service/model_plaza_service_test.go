@@ -16,7 +16,7 @@ func newPlazaService(channels []Channel, groups []Group, pricing *PricingService
 	repo := &mockChannelRepository{
 		listAllFn: func(ctx context.Context) ([]Channel, error) { return channels, nil },
 	}
-	return NewModelPlazaService(repo, &stubGroupRepoForAvailable{activeGroups: groups}, pricing, nil, nil)
+	return NewModelPlazaService(repo, &stubGroupRepoForAvailable{activeGroups: groups}, pricing, nil, nil, nil)
 }
 
 func plazaPricedChannel(id int64, name string, groupIDs []int64, platform string, models ...string) Channel {
@@ -238,6 +238,7 @@ func TestListPlazaGroups_OfficialPricingFill(t *testing.T) {
 	// 命中:填充完整官方价(含 1h 缓存写入)
 	official := byName["claude-sonnet"].OfficialPricing
 	require.NotNil(t, official)
+	require.Equal(t, "USD", official.Currency)
 	require.InDelta(t, 3e-6, *official.InputPrice, 1e-12)
 	require.InDelta(t, 6e-6, *official.CacheWrite1hPrice, 1e-12)
 	require.InDelta(t, 3e-7, *official.CacheReadPrice, 1e-12)
@@ -403,7 +404,7 @@ func TestListPlazaGroups_RepoErrorsPropagate(t *testing.T) {
 	repo := &mockChannelRepository{
 		listAllFn: func(ctx context.Context) ([]Channel, error) { return nil, sentinel },
 	}
-	svc := NewModelPlazaService(repo, &stubGroupRepoForAvailable{}, nil, nil, nil)
+	svc := NewModelPlazaService(repo, &stubGroupRepoForAvailable{}, nil, nil, nil, nil)
 	out, err := svc.ListGroups(context.Background())
 	require.Nil(t, out)
 	require.ErrorIs(t, err, sentinel)
@@ -411,7 +412,7 @@ func TestListPlazaGroups_RepoErrorsPropagate(t *testing.T) {
 	svc2 := NewModelPlazaService(
 		&mockChannelRepository{listAllFn: func(ctx context.Context) ([]Channel, error) { return nil, nil }},
 		&stubGroupRepoForAvailable{listActiveErr: sentinel},
-		nil, nil, nil,
+		nil, nil, nil, nil,
 	)
 	out2, err2 := svc2.ListGroups(context.Background())
 	require.Nil(t, out2)
@@ -428,7 +429,7 @@ func newPlazaServiceWithBilling(channels []Channel, groups []Group, groupPlatfor
 	}
 	cs := NewChannelService(repo, nil, nil, nil, nil)
 	bs := NewBillingService(&config.Config{}, catalog)
-	return NewModelPlazaService(repo, &stubGroupRepoForAvailable{activeGroups: groups}, catalog, bs, NewModelPricingResolver(cs, bs))
+	return NewModelPlazaService(repo, &stubGroupRepoForAvailable{activeGroups: groups}, catalog, bs, NewModelPricingResolver(cs, bs), nil)
 }
 
 func plazaModelsByName(models []PlazaModel) map[string]PlazaModel {
@@ -544,6 +545,56 @@ func TestListGroups_ImageModelKeepsTierSynthesisWithBilling(t *testing.T) {
 	require.InDelta(t, 0.04, *m.Pricing.Intervals[1].PerRequestPrice, 1e-12)
 }
 
+func TestListGroups_ConfiguredGroupImagePriceWinsOverTokenSchedule(t *testing.T) {
+	// 生图端点实际扣费优先使用分组图片价；即使渠道定价被解析成 token，
+	// 广场也必须按图片档位展示，不能把同一模型显示成输入/输出 Token 价。
+	const catalog = `{
+		"gpt-image-2-5-flare": {
+			"mode": "image_generation",
+			"input_cost_per_token": 0.000005,
+			"cache_read_input_token_cost": 0.00000125,
+			"output_cost_per_image_token": 0.00003
+		}
+	}`
+	channels := []Channel{{
+		ID: 1, Name: "img", Status: StatusActive, GroupIDs: []int64{10},
+		ModelPricing: []ChannelModelPricing{{
+			Platform:         PlatformOpenAI,
+			Models:           []string{"gpt-image-2-5-flare"},
+			BillingMode:      BillingModeToken,
+			InputPrice:       testPtrFloat64(5e-6),
+			CacheReadPrice:   testPtrFloat64(1.25e-6),
+			ImageOutputPrice: testPtrFloat64(3e-5),
+		}},
+	}}
+	price1K, price2K, price4K := 0.12, 0.12, 0.12
+	groups := []Group{{
+		ID: 10, Name: "gpt 生图", Platform: PlatformOpenAI, RateMultiplier: 1,
+		AllowImageGeneration: true, ImageRateMultiplier: 1,
+		ImagePrice1K: &price1K, ImagePrice2K: &price2K, ImagePrice4K: &price4K,
+	}}
+	svc := newPlazaServiceWithBilling(
+		channels,
+		groups,
+		map[int64]string{10: PlatformOpenAI},
+		newStubPricingServiceFromJSON(t, catalog),
+	)
+	out, err := svc.ListGroups(context.Background())
+	require.NoError(t, err)
+	require.Len(t, out, 1)
+	require.Len(t, out[0].Models, 1)
+	pricing := out[0].Models[0].Pricing
+	require.NotNil(t, pricing)
+	require.Equal(t, BillingModeImage, pricing.BillingMode)
+	require.Len(t, pricing.Intervals, 3)
+	for _, interval := range pricing.Intervals {
+		require.NotNil(t, interval.PerRequestPrice)
+		require.InDelta(t, 0.12, *interval.PerRequestPrice, 1e-12)
+	}
+	require.Nil(t, pricing.InputPrice)
+	require.Nil(t, pricing.OutputPrice)
+	require.Nil(t, pricing.CacheReadPrice)
+}
 func TestListGroups_CatalogMissingStillShowsChannelFlatPricing(t *testing.T) {
 	// 目录查不到的模型：计费按渠道平价（未配置项 $0），广场单档展示渠道平价，官方价为空。
 	channels := []Channel{plazaPricedChannel(1, "ch", []int64{10}, PlatformAnthropic, "unknown-model-xyz")}
@@ -577,8 +628,232 @@ func TestListGroups_TimePricingPassthrough(t *testing.T) {
 	m := out[0].Models[0]
 	require.NotNil(t, m.TimePricing)
 	require.Equal(t, "Asia/Shanghai", m.TimePricing.Timezone)
+	require.True(t, m.TimePricing.WeekdaysOnly)
 	require.Len(t, m.TimePricing.Periods, 1)
 	require.InDelta(t, 0.5, m.TimePricing.Periods[0].Multiplier, 1e-12)
 	// 展示单价为标准时段价
 	require.InDelta(t, 0.28e-6, *m.Pricing.InputPrice, 1e-15)
+}
+
+func TestListPlazaGroups_DeepSeekAddsOfficialTimePricingFallback(t *testing.T) {
+	channel := plazaPricedChannel(1, "deepseek", []int64{10}, PlatformDeepseek, "deepseek-v4-flash")
+	group := Group{ID: 10, Name: "deepseek", Platform: PlatformDeepseek, RateMultiplier: 0.8}
+	service := newPlazaService([]Channel{channel}, []Group{group}, nil)
+
+	out, err := service.ListGroups(context.Background())
+	require.NoError(t, err)
+	require.Len(t, out, 1)
+	require.Len(t, out[0].Models, 1)
+	timePricing := out[0].Models[0].TimePricing
+	require.NotNil(t, timePricing)
+	require.Equal(t, "Asia/Shanghai", timePricing.Timezone)
+	require.True(t, timePricing.WeekdaysOnly)
+	require.Equal(t, []TimePricingPeriod{
+		{StartTime: "09:00", EndTime: "12:00", Multiplier: 2},
+		{StartTime: "14:00", EndTime: "18:00", Multiplier: 2},
+	}, timePricing.Periods)
+}
+
+func TestPlazaOfficialPricingCurrency(t *testing.T) {
+	require.Equal(t, "USD", plazaOfficialPricingCurrency("openai"))
+	require.Equal(t, "USD", plazaOfficialPricingCurrency("anthropic"))
+	require.Equal(t, "CNY", plazaOfficialPricingCurrency("deepseek"))
+	require.Equal(t, "CNY", plazaOfficialPricingCurrency("zhipu"))
+	require.Equal(t, "CNY", plazaOfficialPricingCurrency("kimi"))
+	require.Equal(t, "CNY", plazaOfficialPricingCurrency("minimax"))
+}
+
+func TestModelPlazaUSDToCNYRate(t *testing.T) {
+	require.InDelta(t, 7.2, modelPlazaUSDToCNYRate(""), 1e-9)
+	require.InDelta(t, 7.35, modelPlazaUSDToCNYRate(`{"default_exchange_rate":7.35}`), 1e-9)
+	require.InDelta(t, 7.2, modelPlazaUSDToCNYRate(`{"default_exchange_rate":0}`), 1e-9)
+	require.InDelta(t, 7.2, modelPlazaUSDToCNYRate(`not-json`), 1e-9)
+}
+
+type plazaAccountRepoStub struct {
+	accounts []Account
+	err      error
+}
+
+func (s *plazaAccountRepoStub) ListModelAvailabilityCandidates(
+	context.Context,
+	*int64,
+	[]string,
+	bool,
+) ([]Account, error) {
+	return s.accounts, s.err
+}
+
+func plazaAccountForGroups(id int64, platform string, groupIDs []int64, models ...string) Account {
+	mapping := make(map[string]any, len(models))
+	for _, model := range models {
+		mapping[model] = model
+	}
+	return Account{
+		ID:       id,
+		Platform: platform,
+		GroupIDs: groupIDs,
+		Credentials: map[string]any{
+			"model_mapping": mapping,
+		},
+	}
+}
+
+func TestListPlazaGroups_FiltersModelsByEachGroupsAccountMapping(t *testing.T) {
+	ch := plazaPricedChannel(
+		1,
+		"gemini",
+		[]int64{10, 20, 30},
+		PlatformGemini,
+		"gemini-3-flash",
+		"gemini-3.5-flash",
+		"gemini-3.8-flash",
+	)
+	groups := []Group{
+		{ID: 10, Name: "gemini standard", Platform: PlatformGemini, RateMultiplier: 1},
+		{ID: 20, Name: "gemini coding", Platform: PlatformGemini, RateMultiplier: 0.8},
+		{ID: 30, Name: "gemini unrelated", Platform: PlatformGemini, RateMultiplier: 0.7},
+	}
+	svc := newPlazaService([]Channel{ch}, groups, nil)
+	svc.accountRepo = &plazaAccountRepoStub{accounts: []Account{
+		plazaAccountForGroups(1, PlatformGemini, []int64{10}, "gemini-3-flash"),
+		plazaAccountForGroups(2, PlatformGemini, []int64{20}, "gemini-3.5-flash"),
+		plazaAccountForGroups(3, PlatformGemini, []int64{99}, "gemini-2.5-flash"),
+	}}
+
+	out, err := svc.ListGroups(context.Background())
+	require.NoError(t, err)
+	require.Len(t, out, 2, "没有实际模型的组不应从共享渠道继承模型")
+
+	modelsByGroup := make(map[int64][]string, len(out))
+	for _, group := range out {
+		for _, model := range group.Models {
+			modelsByGroup[group.ID] = append(modelsByGroup[group.ID], model.Name)
+		}
+	}
+	require.Equal(t, []string{"gemini-3-flash"}, modelsByGroup[10])
+	require.Equal(t, []string{"gemini-3.5-flash"}, modelsByGroup[20])
+	require.NotContains(t, modelsByGroup, int64(30))
+}
+
+func TestListPlazaGroups_AccountModelMatchIsExactNotPrefix(t *testing.T) {
+	ch := plazaPricedChannel(
+		1,
+		"gemini",
+		[]int64{10},
+		PlatformGemini,
+		"gemini-3.1-flash-lite",
+		"gemini-3.1-flash-lite-preview",
+	)
+	groups := []Group{{ID: 10, Name: "gemini", Platform: PlatformGemini, RateMultiplier: 1}}
+	svc := newPlazaService([]Channel{ch}, groups, nil)
+	svc.accountRepo = &plazaAccountRepoStub{accounts: []Account{
+		plazaAccountForGroups(1, PlatformGemini, []int64{10}, " Gemini-3.1-Flash-Lite "),
+	}}
+
+	out, err := svc.ListGroups(context.Background())
+	require.NoError(t, err)
+	require.Len(t, out, 1)
+	require.Len(t, out[0].Models, 1)
+	require.Equal(t, "gemini-3.1-flash-lite", out[0].Models[0].Name)
+}
+
+func TestListPlazaGroups_AccountModelWildcardMatchesOnlyItsPattern(t *testing.T) {
+	ch := plazaPricedChannel(
+		1,
+		"gemini",
+		[]int64{10},
+		PlatformGemini,
+		"gemini-3.5-flash",
+		"gemini-3.5-flash-lite",
+		"gemini-3.8-flash",
+	)
+	groups := []Group{{ID: 10, Name: "gemini", Platform: PlatformGemini, RateMultiplier: 1}}
+	svc := newPlazaService([]Channel{ch}, groups, nil)
+	svc.accountRepo = &plazaAccountRepoStub{accounts: []Account{
+		plazaAccountForGroups(1, PlatformGemini, []int64{10}, "gemini-3.5-*"),
+	}}
+
+	out, err := svc.ListGroups(context.Background())
+	require.NoError(t, err)
+	require.Len(t, out, 1)
+	require.Equal(t, []string{"gemini-3.5-flash", "gemini-3.5-flash-lite"}, []string{
+		out[0].Models[0].Name,
+		out[0].Models[1].Name,
+	})
+}
+
+func TestListPlazaGroups_NonRestrictedChannelIncludesExactGroupMappingModels(t *testing.T) {
+	ch := plazaPricedChannel(
+		1,
+		"gemini",
+		[]int64{10, 20},
+		PlatformGemini,
+		"gemini-3.8-flash",
+		"gemini-4-carbon",
+	)
+	groups := []Group{
+		{ID: 10, Name: "ultra", Platform: PlatformGemini, RateMultiplier: 1.2},
+		{ID: 20, Name: "standard", Platform: PlatformGemini, RateMultiplier: 0.8},
+	}
+	svc := newPlazaService([]Channel{ch}, groups, nil)
+	svc.accountRepo = &plazaAccountRepoStub{accounts: []Account{
+		plazaAccountForGroups(1, PlatformGemini, []int64{10}, "gemini-3.8-flash-ultra"),
+		plazaAccountForGroups(2, PlatformGemini, []int64{20}, "gemini-3.8-flash"),
+	}}
+
+	out, err := svc.ListGroups(context.Background())
+	require.NoError(t, err)
+	require.Len(t, out, 2)
+	modelsByGroup := make(map[int64][]string, len(out))
+	for _, group := range out {
+		for _, model := range group.Models {
+			modelsByGroup[group.ID] = append(modelsByGroup[group.ID], model.Name)
+		}
+	}
+	require.Equal(t, []string{"gemini-3.8-flash-ultra"}, modelsByGroup[10])
+	require.Equal(t, []string{"gemini-3.8-flash"}, modelsByGroup[20])
+}
+
+func TestListPlazaGroups_RestrictedChannelDoesNotInventUnpricedGroupModels(t *testing.T) {
+	ch := plazaPricedChannel(1, "gemini", []int64{10}, PlatformGemini, "gemini-3.8-flash")
+	ch.RestrictModels = true
+	groups := []Group{{ID: 10, Name: "ultra", Platform: PlatformGemini, RateMultiplier: 1.2}}
+	svc := newPlazaService([]Channel{ch}, groups, nil)
+	svc.accountRepo = &plazaAccountRepoStub{accounts: []Account{
+		plazaAccountForGroups(1, PlatformGemini, []int64{10}, "gemini-3.8-flash-ultra"),
+	}}
+
+	out, err := svc.ListGroups(context.Background())
+	require.NoError(t, err)
+	require.Empty(t, out)
+}
+
+func TestListPlazaGroups_IncludesEveryGroupWithAccountModelsWithoutChannelBinding(t *testing.T) {
+	ch := plazaPricedChannel(1, "openai", []int64{10}, PlatformOpenAI, "gpt-6.2-sol")
+	groups := []Group{
+		{ID: 10, Name: "channel bound", Platform: PlatformOpenAI, RateMultiplier: 1},
+		{ID: 20, Name: "account only a", Platform: PlatformOpenAI, RateMultiplier: 0.8},
+		{ID: 30, Name: "account only b", Platform: PlatformOpenAI, RateMultiplier: 0.6},
+	}
+	svc := newPlazaService([]Channel{ch}, groups, nil)
+	svc.accountRepo = &plazaAccountRepoStub{accounts: []Account{
+		plazaAccountForGroups(1, PlatformOpenAI, []int64{10}, "gpt-6.2-sol"),
+		plazaAccountForGroups(2, PlatformOpenAI, []int64{20}, "gpt-5.6-sol"),
+		plazaAccountForGroups(3, PlatformOpenAI, []int64{30}, "gpt-6.2-astra"),
+	}}
+
+	out, err := svc.ListGroups(context.Background())
+	require.NoError(t, err)
+	require.Len(t, out, 3, "所有配置了账号模型的分组都应出现在广场")
+
+	modelsByGroup := make(map[int64][]string, len(out))
+	for _, group := range out {
+		for _, model := range group.Models {
+			modelsByGroup[group.ID] = append(modelsByGroup[group.ID], model.Name)
+		}
+	}
+	require.Equal(t, []string{"gpt-6.2-sol"}, modelsByGroup[10])
+	require.Equal(t, []string{"gpt-5.6-sol"}, modelsByGroup[20])
+	require.Equal(t, []string{"gpt-6.2-astra"}, modelsByGroup[30])
 }

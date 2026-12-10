@@ -51,6 +51,7 @@ function mountHome(settings: Record<string, unknown> = {}) {
         LocaleSwitcher: { template: '<div data-testid="locale-switcher" />' },
         Icon: { template: '<span data-testid="icon" />' },
         HomePricingPreview: true,
+        GatewayOrb: { template: '<div data-testid="gateway-orb" />' },
       },
     },
   })
@@ -110,12 +111,20 @@ describe('HomeView compact mode', () => {
     expect(wrapper.get('[data-testid="compact-home"]').text()).toContain('Test site')
   })
 
+  it('does not show section shortcut links in the default header', () => {
+    const wrapper = mountHome({})
+
+    expect(wrapper.get('header').findAll('a[href="#providers"]')).toHaveLength(0)
+    expect(wrapper.get('header').findAll('a[href="#pricing"]')).toHaveLength(0)
+    wrapper.unmount()
+  })
   it.each([undefined, false])('selects the default home when compact mode is %s', (enabled) => {
     const settings = enabled === undefined ? {} : { compact_home_enabled: enabled }
     const wrapper = mountHome(settings)
 
     expect(wrapper.find('[data-testid="compact-home"]').exists()).toBe(false)
-    expect(wrapper.find('.terminal-container').exists()).toBe(true)
+    expect(wrapper.find('.terminal-container').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="gateway-orb"]').exists()).toBe(true)
   })
 
   it('links unauthenticated visitors to login', () => {
@@ -189,3 +198,5 @@ describe('HomeView compact mode', () => {
     expect(modelPlazaDestination(wrapper)).toBeUndefined()
   })
 })
+
+

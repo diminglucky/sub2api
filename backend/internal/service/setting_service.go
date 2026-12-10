@@ -121,6 +121,7 @@ type SettingService struct {
 	settingRepo                 SettingRepository
 	defaultSubGroupReader       DefaultSubscriptionGroupReader
 	proxyRepo                   ProxyRepository // for resolving websearch provider proxy URLs
+	secretEncryptor             SecretEncryptor
 	cfg                         *config.Config
 	onUpdate                    func() // Callback when settings are updated (for cache invalidation)
 	version                     string // Application version
@@ -314,6 +315,33 @@ func (s *SettingService) SetDefaultSubscriptionGroupReader(reader DefaultSubscri
 // SetProxyRepository injects a proxy repo for resolving websearch provider proxy URLs.
 func (s *SettingService) SetProxyRepository(repo ProxyRepository) {
 	s.proxyRepo = repo
+}
+
+func (s *SettingService) SetSecretEncryptor(encryptor SecretEncryptor) {
+	s.secretEncryptor = encryptor
+}
+
+// MigrateEmailKGAPIKeyEncryption upgrades legacy plaintext keys written before
+// encrypted secret settings were introduced.
+func (s *SettingService) MigrateEmailKGAPIKeyEncryption(ctx context.Context) error {
+	if s == nil || s.settingRepo == nil {
+		return nil
+	}
+	raw, err := s.settingRepo.GetValue(ctx, SettingKeyEmailKGAPIKey)
+	if errors.Is(err, ErrSettingNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(raw) == "" || strings.HasPrefix(raw, encryptedSettingSecretPrefix) || !strings.HasPrefix(strings.TrimSpace(raw), "ekapp_") {
+		return nil
+	}
+	encrypted, err := encryptSettingSecret(s.secretEncryptor, raw)
+	if err != nil {
+		return err
+	}
+	return s.settingRepo.Set(ctx, SettingKeyEmailKGAPIKey, encrypted)
 }
 
 func (s *SettingService) LoadForwardedClientIPSettings(ctx context.Context) error {

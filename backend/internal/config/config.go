@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"net/mail"
 	"net/netip"
 	"net/textproto"
 	"net/url"
@@ -88,6 +89,8 @@ type Config struct {
 	DingTalk                DingTalkConnectConfig         `mapstructure:"dingtalk_connect"`
 	GitHubOAuth             EmailOAuthProviderConfig      `mapstructure:"github_oauth"`
 	GoogleOAuth             EmailOAuthProviderConfig      `mapstructure:"google_oauth"`
+	EmailDeliveryProvider   string                        `mapstructure:"email_delivery_provider"`
+	EmailKG                 EmailKGConfig                 `mapstructure:"email_kg"`
 	Default                 DefaultConfig                 `mapstructure:"default"`
 	RateLimit               RateLimitConfig               `mapstructure:"rate_limit"`
 	Pricing                 PricingConfig                 `mapstructure:"pricing"`
@@ -471,6 +474,19 @@ type DingTalkConnectConfig struct {
 	EnableAttributeSync          bool     `mapstructure:"enable_attribute_sync"`
 	AttributeSyncFields          []string `mapstructure:"attribute_sync_fields"`
 	AttributeSyncOverwritePolicy string   `mapstructure:"attribute_sync_overwrite_policy"`
+}
+
+// EmailKGConfig configures the outbound batch email provider. The API key is
+// deliberately loaded from configuration/environment only and is never
+// persisted in announcement records or returned by the admin API.
+type EmailKGConfig struct {
+	BaseURL               string `mapstructure:"base_url"`
+	APIKey                string `mapstructure:"api_key"`
+	From                  string `mapstructure:"from"`
+	FromName              string `mapstructure:"from_name"`
+	RequestTimeoutSeconds int    `mapstructure:"request_timeout_seconds"`
+	PollIntervalSeconds   int    `mapstructure:"poll_interval_seconds"`
+	DailyRecipientLimit   int    `mapstructure:"daily_recipient_limit"`
 }
 
 type EmailOAuthProviderConfig struct {
@@ -1280,6 +1296,10 @@ type GatewayConfig struct {
 	// ModelsListCacheTTLSeconds: /v1/models 模型列表短缓存 TTL（秒）
 	ModelsListCacheTTLSeconds int `mapstructure:"models_list_cache_ttl_seconds"`
 
+	// UpstreamGzipRequestHosts: 需要 gzip 压缩上游请求体的主机名白名单（默认空=关闭）。
+	// 仅对可重放的 application/json 请求体生效；用于只接受 gzip 编码的上游（如 opencode.ai）。
+	UpstreamGzipRequestHosts []string `mapstructure:"upstream_gzip_request_hosts"`
+
 	// UserMessageQueue: 用户消息串行队列配置
 	// 对 role:"user" 的真实用户消息实施账号级串行化 + RPM 自适应延迟
 	UserMessageQueue UserMessageQueueConfig `mapstructure:"user_message_queue"`
@@ -2004,6 +2024,17 @@ func load(allowMissingJWTSecret bool) (*Config, error) {
 		return nil, fmt.Errorf("bind ENABLE_SERVER_TIMING: %w", err)
 	}
 
+	// []string 无法被 mapstructure 从环境变量字符串直接反序列化，这里显式解析逗号分隔的主机白名单。
+	if raw, ok := os.LookupEnv("GATEWAY_UPSTREAM_GZIP_REQUEST_HOSTS"); ok {
+		hosts := make([]string, 0, 4)
+		for _, host := range strings.Split(raw, ",") {
+			if host = strings.TrimSpace(host); host != "" {
+				hosts = append(hosts, host)
+			}
+		}
+		viper.Set("gateway.upstream_gzip_request_hosts", hosts)
+	}
+
 	// 默认值
 	setDefaults()
 
@@ -2052,6 +2083,11 @@ func load(allowMissingJWTSecret bool) (*Config, error) {
 	}
 
 	cfg.RunMode = NormalizeRunMode(cfg.RunMode)
+	cfg.EmailDeliveryProvider = strings.ToLower(strings.TrimSpace(cfg.EmailDeliveryProvider))
+	cfg.EmailKG.BaseURL = strings.TrimRight(strings.TrimSpace(cfg.EmailKG.BaseURL), "/")
+	cfg.EmailKG.APIKey = strings.TrimSpace(cfg.EmailKG.APIKey)
+	cfg.EmailKG.From = strings.TrimSpace(cfg.EmailKG.From)
+	cfg.EmailKG.FromName = strings.TrimSpace(cfg.EmailKG.FromName)
 	cfg.Server.Mode = strings.ToLower(strings.TrimSpace(cfg.Server.Mode))
 	if cfg.Server.Mode == "" {
 		cfg.Server.Mode = "debug"
@@ -2554,6 +2590,17 @@ func setDefaults() {
 	viper.SetDefault("plugins.max_uncompressed_bytes", int64(256*1024*1024))
 	viper.SetDefault("plugins.start_timeout_seconds", 15)
 
+	// Announcement email delivery. SMTP remains the default for backward
+	// compatibility; KG is enabled explicitly with EMAIL_DELIVERY_PROVIDER=kg.
+	viper.SetDefault("email_delivery_provider", "smtp")
+	viper.SetDefault("email_kg.base_url", "")
+	viper.SetDefault("email_kg.api_key", "")
+	viper.SetDefault("email_kg.from", "")
+	viper.SetDefault("email_kg.from_name", "")
+	viper.SetDefault("email_kg.request_timeout_seconds", 30)
+	viper.SetDefault("email_kg.poll_interval_seconds", 30)
+	viper.SetDefault("email_kg.daily_recipient_limit", 0)
+
 	// Timezone (default to Asia/Shanghai for Chinese users)
 	viper.SetDefault("timezone", "Asia/Shanghai")
 
@@ -2615,6 +2662,7 @@ func setDefaults() {
 	viper.SetDefault("idempotency.cleanup_batch_size", 500)
 
 	// Gateway
+	viper.SetDefault("gateway.upstream_gzip_request_hosts", []string{})
 	viper.SetDefault("gateway.response_header_timeout", 600) // 600秒(10分钟)等待上游响应头，LLM高负载时可能排队较久
 	viper.SetDefault("gateway.openai_response_header_timeout", 0)
 	viper.SetDefault("gateway.disable_openai_transport_error_cooldown", false)
@@ -2914,7 +2962,49 @@ func setEnvReachableDefaults() {
 	viper.SetDefault("dingtalk_connect.sync_corp_email_attr_name", "")
 }
 
+func validateEmailDeliveryConfig(provider string, kg EmailKGConfig) error {
+	switch provider {
+	case "", "smtp":
+		return nil
+	case "kg":
+	default:
+		return fmt.Errorf("email_delivery_provider must be smtp or kg")
+	}
+	if kg.BaseURL == "" {
+		return fmt.Errorf("email_kg.base_url is required when email_delivery_provider=kg")
+	}
+	parsed, err := url.Parse(kg.BaseURL)
+	if err != nil || parsed.Host == "" || (parsed.Scheme != "https" && parsed.Scheme != "http") {
+		return fmt.Errorf("email_kg.base_url must be an absolute HTTP(S) URL")
+	}
+	if parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return fmt.Errorf("email_kg.base_url must not contain credentials, a query, or a fragment")
+	}
+	if parsed.Scheme == "http" && parsed.Hostname() != "localhost" && parsed.Hostname() != "127.0.0.1" && parsed.Hostname() != "::1" {
+		return fmt.Errorf("email_kg.base_url must use HTTPS outside localhost")
+	}
+	if kg.APIKey == "" || !strings.HasPrefix(kg.APIKey, "ekapp_") {
+		return fmt.Errorf("email_kg.api_key must be a KG system app key beginning with ekapp_")
+	}
+	if _, err := mail.ParseAddress(kg.From); err != nil {
+		return fmt.Errorf("email_kg.from must be a valid email address")
+	}
+	if kg.RequestTimeoutSeconds < 1 || kg.RequestTimeoutSeconds > 300 {
+		return fmt.Errorf("email_kg.request_timeout_seconds must be between 1 and 300")
+	}
+	if kg.PollIntervalSeconds < 5 || kg.PollIntervalSeconds > 3600 {
+		return fmt.Errorf("email_kg.poll_interval_seconds must be between 5 and 3600")
+	}
+	if kg.DailyRecipientLimit < 0 {
+		return fmt.Errorf("email_kg.daily_recipient_limit must be non-negative")
+	}
+	return nil
+}
+
 func (c *Config) Validate() error {
+	if err := validateEmailDeliveryConfig(c.EmailDeliveryProvider, c.EmailKG); err != nil {
+		return err
+	}
 	if c.Gateway.MinOutputTokens < 16 {
 		return fmt.Errorf("gateway.min_output_tokens must be at least 16")
 	}

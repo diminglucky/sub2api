@@ -56,6 +56,10 @@ var (
 		"ANNOUNCEMENT_EMAIL_REQUIRES_ACTIVE",
 		"email notification requires an active announcement",
 	)
+	ErrAnnouncementEmailDailyLimit = infraerrors.BadRequest(
+		"ANNOUNCEMENT_EMAIL_DAILY_LIMIT",
+		"announcement email recipient count exceeds the configured daily delivery limit",
+	)
 )
 
 type AnnouncementTargeting = domain.AnnouncementTargeting

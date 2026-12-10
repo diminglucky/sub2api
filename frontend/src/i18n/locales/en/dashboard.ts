@@ -666,7 +666,13 @@ export default {
     emptyDescription: 'GPT pricing will appear here once it is published.',
     emptyAdminDescription: 'Add model pricing in Channels and link an enabled public group. Save, then refresh this section to see the prices.',
     configurePricing: 'Configure model pricing',
-    refreshFailed: 'Refresh failed. Previously fetched prices are still shown. Please retry later.'
+    refreshFailed: 'Refresh failed. Previously fetched prices are still shown. Please retry later.',
+    viewAll: 'View all model pricing',
+    lowestGroupHint: 'Lowest GPT rate among public groups',
+    modelCount: '{count} models',
+    officialLabel: 'Official',
+    yourPriceLabel: 'Your price',
+    previewHint: 'Prices use the current group rate and follow billing at request time.'
   },
 
   // Model Plaza (public group/model pricing showcase)
@@ -681,13 +687,143 @@ export default {
       expandModels: 'Show all ({count})',
       collapseModels: 'Collapse prices',
     anonymousHint: 'Sign in to see your exclusive groups and personal rates',
+    hero: {
+      eyebrow: 'Model pricing',
+      title: 'Flexible pricing, pay as you go',
+      description: 'Pay for actual usage. Compare official prices, group prices and performance to choose the right integration.',
+      searchPlaceholder: 'Search models, platforms or groups',
+      modelCount: '{count} models available',
+      userBased: 'Metrics from real user traffic',
+      live: 'Live pricing',
+      updatedAt: 'Updated {time}',
+      quickTitle: 'Official models, lower prices',
+      lowestAt: 'From {rate}x'
+    },
+    tabs: {
+      all: 'All models',
+      subscription: 'Monthly plans'
+    },
+    emptyTitle: 'No matching models',
+    emptySearch: 'Try a different search or clear some filters.',
+    windows: {
+      '24h': 'Last 24 hours',
+      '7d': 'Last 7 days',
+      '30d': 'Last 30 days'
+    },
+    cards: {
+      model: 'Model',
+      input: 'Input',
+      output: 'Output',
+      cache: 'Cache read',
+      successRate: 'Success',
+      status: 'Status',
+      latency: 'Latency',
+      throughput: 'Throughput',
+      timePricing: 'Time-based pricing',
+      ttft: 'P50 TTFT',
+      duration: 'P50 duration',
+      details: 'View details',
+      officialPrice: 'Official',
+      savings: 'Save {percent}%',
+      bestGroup: 'Best group',
+      groupPrice: 'Group price',
+      currentPrice: 'Current price',
+      originalPrice: 'Original',
+      activeTimeMultiplier: 'Current ×{multiplier}',
+      current: 'Now',
+      compareGroups: 'Compare groups',
+      useGroup: 'Use this group',
+      noPerformance: 'No performance data for this period',
+      noDataInPeriod: 'No data in this period',
+      copyModel: 'Copy model ID',
+      noGroup: 'No group',
+      groupCount: '{count} groups',
+      unitM: '¥ / 1M tokens',
+      unitUsdM: '$ / 1M tokens',
+      unitK: '¥ / 1K tokens',
+      billingToken: 'Token',
+      billingRequest: 'Per request',
+      billingImage: 'Per image',
+      billingVideo: 'Per video',
+      perImage: '/ image',
+      perRequest: '/ request',
+      close: 'Close',
+      modelPerformance: 'Model performance',
+      groupPerformance: 'Group performance',
+      groupPerformanceHint: 'Select a group above to switch',
+      performance: 'Performance',
+      groupPricing: 'Group pricing',
+      groupPricingHint: 'Groups that support this model and your effective prices',
+      officialPricing: 'Official base pricing',
+      officialPricingHint: 'Official reference pricing without group multipliers',
+      supportedGroupCount: '{count} supporting groups',
+      group: 'Group',
+      rate: 'Rate',
+      cacheWrite: 'Cache write',
+      cacheRead: 'Cache read',
+      currentGroup: 'Current'
+    },
+    toolbar: {
+      filters: 'Filters',
+      models: 'models',
+      window: 'Window',
+      sort: 'Sort',
+      cards: 'Card view',
+      table: 'Table view',
+      refresh: 'Refresh pricing',
+      searchPlaceholder: 'Search models or providers'
+    },
+    sort: {
+      recommended: 'Newest first',
+      success: 'Highest success',
+      ttft: 'Fastest TTFT',
+      inputAsc: 'Input price: low to high',
+      inputDesc: 'Input price: high to low',
+      outputAsc: 'Output price: low to high',
+      outputDesc: 'Output price: high to low'
+    },
     filters: {
+      title: 'Filters',
+      description: 'Filter models by group, platform, billing type and rate.',
+      reset: 'Reset',
+      clear: 'Clear filters',
+      billingLabel: 'Billing type',
+      allTypes: 'All types',
+      allProviders: 'All providers',
       platformLabel: 'Platform',
       groupLabel: 'Group',
       rateLabel: 'Rate',
       modelLabel: 'Model',
       searchPlaceholder: 'Search models',
       all: 'All'
+    },
+    info: {
+      title: 'Top-up information',
+      creditTitle: '¥1 = 1 credit',
+      creditBody: 'Top-ups convert 1:1 into site credit and are deducted automatically based on actual usage.',
+      paygTitle: 'Pay as you go',
+      paygBody: 'Top up first and call when needed. No mandatory subscription.',
+      validityTitle: 'Credits stay valid',
+      validityBody: 'Top-up credits remain available for future model calls and additional usage.'
+    },
+    cta: {
+      title: 'Choose a model and send your first request',
+      description: 'Compare the current catalog, then follow the API quick start when you are ready to integrate.',
+      docs: 'Read the API quick start',
+      keys: 'Create an API key'
+    },
+    footer: {
+      tagline: 'One gateway for leading AI models, API keys, credits and usage.',
+      pricing: 'Model pricing',
+      docs: 'Developer docs',
+      status: 'Service status'
+    },
+    panels: {
+      availableGroups: 'Available groups',
+      optimalGroup: 'Best group',
+      priceComparison: 'API price comparison',
+      results: 'results',
+      resetFilters: 'Reset filters'
     },
     badges: {
       exclusive: 'Exclusive',
@@ -724,7 +860,7 @@ export default {
       paidPrice: 'Your Price (Discounted)',
       officialPrice: 'Official Price',
       rate: 'Rate',
-      unitPerMillion: '$ / 1M tokens',
+      unitPerMillion: '¥ / 1M tokens',
       perUnitRequest: '/ request',
       perUnitImage: '/ image',
       perRequest: 'Per request',
@@ -732,7 +868,12 @@ export default {
     },
     nav: {
       login: 'Sign In',
-      backToDashboard: 'Back to Console'
+      register: 'Sign Up',
+      backToDashboard: 'Back to Console',
+      home: 'Home',
+      pricing: 'Pricing',
+      docs: 'Docs',
+      keys: 'API Keys'
     }
   },
 
@@ -1084,3 +1225,8 @@ export default {
 
   // Admin
 }
+
+
+
+
+

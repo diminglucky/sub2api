@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-labelledby="title desc">
+  <title id="title">SuperAI orbit mark</title>
+  <desc id="desc">An S monogram with an orbital gateway ring.</desc>
+  <defs>
+    <linearGradient id="orbit-bg" x1="70" y1="40" x2="440" y2="480" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#211D1A"/>
+      <stop offset="1" stop-color="#0F0D0B"/>
+    </linearGradient>
+    <linearGradient id="orbit-brand" x1="150" y1="150" x2="370" y2="382" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFD6BC"/>
+      <stop offset=".5" stop-color="#FB7C2D"/>
+      <stop offset="1" stop-color="#E8530B"/>
+    </linearGradient>
+    <filter id="orbit-glow" x="-40%" y="-40%" width="180%" height="180%" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="12"/>
+    </filter>
+  </defs>
+  <rect x="16" y="16" width="480" height="480" rx="120" fill="url(#orbit-bg)"/>
+  <rect x="17" y="17" width="478" height="478" rx="119" fill="none" stroke="#FFFFFF" stroke-opacity=".08" stroke-width="2"/>
+  <ellipse cx="256" cy="258" rx="173" ry="96" transform="rotate(-24 256 258)" fill="none" stroke="#FB6415" stroke-opacity=".3" stroke-width="3" stroke-dasharray="3 13"/>
+  <path d="M343 179H232C188 179 161 200 161 231C161 260 183 276 224 276H288C332 276 354 294 354 324C354 357 327 376 282 376H170" fill="none" stroke="#FB6415" stroke-opacity=".35" stroke-width="38" stroke-linecap="round" filter="url(#orbit-glow)"/>
+  <path d="M343 179H232C188 179 161 200 161 231C161 260 183 276 224 276H288C332 276 354 294 354 324C354 357 327 376 282 376H170" fill="none" stroke="url(#orbit-brand)" stroke-width="34" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="343" cy="179" r="10" fill="#FFF5ED"/>
+  <circle cx="170" cy="376" r="10" fill="#FFF5ED"/>
+  <circle cx="397" cy="208" r="15" fill="#FB6415"/>
+  <circle cx="397" cy="208" r="29" fill="#FB6415" fill-opacity=".18"/>
+</svg>

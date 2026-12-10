@@ -4,10 +4,12 @@ package service
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"math"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -15,6 +17,57 @@ import (
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/stretchr/testify/require"
 )
+
+type base64SettingEncryptor struct{}
+
+func (base64SettingEncryptor) Encrypt(plaintext string) (string, error) {
+	return base64.StdEncoding.EncodeToString([]byte(plaintext)), nil
+}
+
+func (base64SettingEncryptor) Decrypt(ciphertext string) (string, error) {
+	raw, err := base64.StdEncoding.DecodeString(ciphertext)
+	if err != nil {
+		return "", err
+	}
+	return string(raw), nil
+}
+
+type settingSecretMigrationRepoStub struct {
+	value    string
+	setValue string
+}
+
+func (s *settingSecretMigrationRepoStub) Get(context.Context, string) (*Setting, error) {
+	panic("unexpected Get call")
+}
+
+func (s *settingSecretMigrationRepoStub) GetValue(context.Context, string) (string, error) {
+	if s.value == "" {
+		return "", ErrSettingNotFound
+	}
+	return s.value, nil
+}
+
+func (s *settingSecretMigrationRepoStub) Set(_ context.Context, _ string, value string) error {
+	s.setValue = value
+	return nil
+}
+
+func (s *settingSecretMigrationRepoStub) GetMultiple(context.Context, []string) (map[string]string, error) {
+	panic("unexpected GetMultiple call")
+}
+
+func (s *settingSecretMigrationRepoStub) SetMultiple(context.Context, map[string]string) error {
+	panic("unexpected SetMultiple call")
+}
+
+func (s *settingSecretMigrationRepoStub) GetAll(context.Context) (map[string]string, error) {
+	panic("unexpected GetAll call")
+}
+
+func (s *settingSecretMigrationRepoStub) Delete(context.Context, string) error {
+	panic("unexpected Delete call")
+}
 
 type settingUpdateRepoStub struct {
 	updates        map[string]string
@@ -231,6 +284,7 @@ func (s *defaultSubGroupReaderStub) GetByID(ctx context.Context, id int64) (*Gro
 func TestSettingService_UpdateSettings_PersistsCompactHomeEnabled(t *testing.T) {
 	repo := &settingUpdateRepoStub{}
 	svc := NewSettingService(repo, &config.Config{})
+	svc.SetSecretEncryptor(base64SettingEncryptor{})
 
 	err := svc.UpdateSettings(context.Background(), &SystemSettings{CompactHomeEnabled: true})
 
@@ -332,6 +386,7 @@ func TestSettingService_UpdateSettings_DefaultSubscriptions_RejectsDuplicateGrou
 func TestSettingService_UpdateSettings_DefaultSubscriptions_RejectsDuplicateGroupWithoutGroupReader(t *testing.T) {
 	repo := &settingUpdateRepoStub{}
 	svc := NewSettingService(repo, &config.Config{})
+	svc.SetSecretEncryptor(base64SettingEncryptor{})
 
 	err := svc.UpdateSettings(context.Background(), &SystemSettings{
 		DefaultSubscriptions: []DefaultSubscriptionSetting{
@@ -348,6 +403,7 @@ func TestSettingService_UpdateSettings_DefaultSubscriptions_RejectsDuplicateGrou
 func TestSettingService_UpdateSettings_RegistrationEmailSuffixWhitelist_Normalized(t *testing.T) {
 	repo := &settingUpdateRepoStub{}
 	svc := NewSettingService(repo, &config.Config{})
+	svc.SetSecretEncryptor(base64SettingEncryptor{})
 
 	err := svc.UpdateSettings(context.Background(), &SystemSettings{
 		RegistrationEmailSuffixWhitelist: []string{"example.com", "@EXAMPLE.com", " @foo.bar ", "*.EDU.CN"},
@@ -359,6 +415,7 @@ func TestSettingService_UpdateSettings_RegistrationEmailSuffixWhitelist_Normaliz
 func TestSettingService_UpdateSettings_RegistrationEmailSuffixWhitelist_Invalid(t *testing.T) {
 	repo := &settingUpdateRepoStub{}
 	svc := NewSettingService(repo, &config.Config{})
+	svc.SetSecretEncryptor(base64SettingEncryptor{})
 
 	err := svc.UpdateSettings(context.Background(), &SystemSettings{
 		RegistrationEmailSuffixWhitelist: []string{"@invalid_domain"},
@@ -379,6 +436,7 @@ func TestParseDefaultSubscriptions_NormalizesValues(t *testing.T) {
 func TestSettingService_UpdateSettings_TablePreferences(t *testing.T) {
 	repo := &settingUpdateRepoStub{}
 	svc := NewSettingService(repo, &config.Config{})
+	svc.SetSecretEncryptor(base64SettingEncryptor{})
 
 	err := svc.UpdateSettings(context.Background(), &SystemSettings{
 		TableDefaultPageSize: 50,
@@ -403,6 +461,7 @@ func TestSettingService_UpdateSettings_PaymentVisibleMethodsAndAdvancedScheduler
 
 	repo := &settingUpdateRepoStub{}
 	svc := NewSettingService(repo, &config.Config{})
+	svc.SetSecretEncryptor(base64SettingEncryptor{})
 
 	err := svc.UpdateSettings(context.Background(), &SystemSettings{
 		PaymentVisibleMethodAlipaySource:                   "alipay",
@@ -559,6 +618,7 @@ func TestSettingService_GetAllSettings_OpenAIAdvancedSchedulerEffectiveValuesUse
 func TestSettingService_UpdateSettings_AntigravityUserAgentVersion(t *testing.T) {
 	repo := &settingUpdateRepoStub{}
 	svc := NewSettingService(repo, &config.Config{})
+	svc.SetSecretEncryptor(base64SettingEncryptor{})
 
 	err := svc.UpdateSettings(context.Background(), &SystemSettings{
 		AntigravityUserAgentVersion: "1.23.2",
@@ -856,6 +916,7 @@ func TestSettingService_GetAntigravityUserAgentVersion_Precedence(t *testing.T) 
 func TestSettingService_UpdateSettings_RejectsInvalidPaymentVisibleMethodSource(t *testing.T) {
 	repo := &settingUpdateRepoStub{}
 	svc := NewSettingService(repo, &config.Config{})
+	svc.SetSecretEncryptor(base64SettingEncryptor{})
 
 	err := svc.UpdateSettings(context.Background(), &SystemSettings{
 		PaymentVisibleMethodAlipaySource: "not-a-provider",
@@ -906,4 +967,55 @@ func TestSettingService_StalePasskeyTrueWithoutConfigReportsDisabled(t *testing.
 	settings, err := service.GetAllSettings(context.Background())
 	require.NoError(t, err)
 	require.False(t, settings.PasskeyEnabled)
+}
+
+func TestUpdateSettingsPersistsEmailKGDeliverySettings(t *testing.T) {
+	repo := &settingUpdateRepoStub{}
+	svc := NewSettingService(repo, &config.Config{})
+	svc.SetSecretEncryptor(base64SettingEncryptor{})
+
+	err := svc.UpdateSettings(context.Background(), &SystemSettings{
+		EmailDeliveryProvider:            AnnouncementEmailDeliveryProviderKG,
+		EmailKGBaseURL:                   "https://kg.example.com",
+		EmailKGAPIKey:                    "ekapp_test",
+		EmailKGFrom:                      "sender@example.com",
+		EmailKGFromName:                  "SuperAI",
+		EmailKGRequestTimeoutSeconds:     45,
+		EmailKGPollIntervalSeconds:       60,
+		EmailKGDailyRecipientLimit:       300,
+		RegistrationEmailSuffixWhitelist: []string{},
+		RegionBlockBlockedCountries:      []string{},
+		RegionBlockHosts:                 []string{},
+	})
+	require.NoError(t, err)
+	require.Equal(t, AnnouncementEmailDeliveryProviderKG, repo.updates[SettingKeyEmailDeliveryProvider])
+	require.Equal(t, "https://kg.example.com", repo.updates[SettingKeyEmailKGBaseURL])
+	require.True(t, strings.HasPrefix(repo.updates[SettingKeyEmailKGAPIKey], encryptedSettingSecretPrefix))
+	require.NotContains(t, repo.updates[SettingKeyEmailKGAPIKey], "ekapp_test")
+	require.Equal(t, "sender@example.com", repo.updates[SettingKeyEmailKGFrom])
+	require.Equal(t, "SuperAI", repo.updates[SettingKeyEmailKGFromName])
+	require.Equal(t, "45", repo.updates[SettingKeyEmailKGRequestTimeoutSeconds])
+	require.Equal(t, "60", repo.updates[SettingKeyEmailKGPollIntervalSeconds])
+	require.Equal(t, "300", repo.updates[SettingKeyEmailKGDailyRecipientLimit])
+
+	parsed := svc.parseSettings(repo.updates)
+	require.Equal(t, AnnouncementEmailDeliveryProviderKG, parsed.EmailDeliveryProvider)
+	require.True(t, parsed.EmailKGAPIKeyConfigured)
+	require.Equal(t, "ekapp_test", parsed.EmailKGAPIKey)
+	require.Equal(t, 45, parsed.EmailKGRequestTimeoutSeconds)
+	require.Equal(t, 60, parsed.EmailKGPollIntervalSeconds)
+	require.Equal(t, 300, parsed.EmailKGDailyRecipientLimit)
+}
+
+func TestMigrateEmailKGAPIKeyEncryption(t *testing.T) {
+	repo := &settingSecretMigrationRepoStub{value: "ekapp_legacy_plaintext"}
+	svc := NewSettingService(repo, &config.Config{})
+	svc.SetSecretEncryptor(base64SettingEncryptor{})
+
+	require.NoError(t, svc.MigrateEmailKGAPIKeyEncryption(context.Background()))
+	require.True(t, strings.HasPrefix(repo.setValue, encryptedSettingSecretPrefix))
+	require.NotContains(t, repo.setValue, "ekapp_legacy_plaintext")
+	decrypted, err := decryptSettingSecret(base64SettingEncryptor{}, repo.setValue)
+	require.NoError(t, err)
+	require.Equal(t, "ekapp_legacy_plaintext", decrypted)
 }

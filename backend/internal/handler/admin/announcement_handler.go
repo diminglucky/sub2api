@@ -37,6 +37,9 @@ type CreateAnnouncementRequest struct {
 	SendEmail  bool                          `json:"send_email"`
 }
 
+type PreviewAnnouncementEmailRequest struct {
+	Targeting service.AnnouncementTargeting `json:"targeting"`
+}
 type UpdateAnnouncementRequest struct {
 	Title      *string                        `json:"title"`
 	Content    *string                        `json:"content"`
@@ -222,6 +225,22 @@ func (h *AnnouncementHandler) Delete(c *gin.Context) {
 	}
 
 	response.Success(c, gin.H{"message": "Announcement deleted successfully"})
+}
+
+// PreviewEmailRecipients returns the number of users matching the targeting rules.
+// POST /api/v1/admin/announcements/email-preview
+func (h *AnnouncementHandler) PreviewEmailRecipients(c *gin.Context) {
+	var req PreviewAnnouncementEmailRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "Invalid request")
+		return
+	}
+	count, err := h.announcementService.CountEmailRecipients(c.Request.Context(), req.Targeting)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, gin.H{"recipient_count": count})
 }
 
 // ListEmailBatches handles listing delivery status for announcement email campaigns.

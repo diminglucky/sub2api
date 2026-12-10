@@ -8,7 +8,11 @@ import { apiClient } from './client'
 import type { UserPricingInterval, UserSupportedModelPricing } from './channels'
 
 /** 官方参考价（USD per token，与计费目录同源；字段缺失 = 目录未覆盖）。 */
+export type PlazaOfficialCurrency = 'USD' | 'CNY'
+
 export interface PlazaOfficialPricing {
+  /** 供应商原生报价币种；数值仍以 USD 归一。 */
+  currency?: PlazaOfficialCurrency
   input_price: number | null
   output_price: number | null
   /** 5m 缓存写入（= LiteLLM cache_creation）。 */
@@ -82,16 +86,53 @@ export interface ModelPlazaGroup {
   models: PlazaModel[]
 }
 
+export type PlazaPerformanceWindow = '24h' | '7d' | '30d'
+
+export interface PlazaModelSuccessRatePoint {
+  bucket_start: string
+  success_rate: number | null
+}
+
+export interface PlazaModelPerformance {
+  window: PlazaPerformanceWindow
+  success_rate: number
+  ttft_p50_ms: number | null
+  duration_p50_ms: number | null
+  avg_tps?: number | null
+  recent_success_series?: PlazaModelSuccessRatePoint[]
+}
+
+export interface PlazaModelGroupPerformance extends PlazaModelPerformance {
+  group_id: number
+}
+
+export interface PlazaModelSummary {
+  name: string
+  platform: string
+  group_ids: number[]
+  performance: PlazaModelPerformance | null
+  /** 同一模型按分组拆分的聚合性能；不包含用户级明细。 */
+  performance_by_group?: PlazaModelGroupPerformance[]
+}
+
 export interface ModelPlazaResponse {
   /** 管理员配置的全局价格说明（Markdown）。 */
   description: string
+  /** USD → CNY 展示汇率，来自系统默认汇率设置。 */
+  usd_to_cny_rate?: number
+  /** 模型优先视图；旧后端未返回时前端会从 groups 回退聚合。 */
+  models?: PlazaModelSummary[]
   groups: ModelPlazaGroup[]
 }
 
 /** 获取模型广场数据。开关未启用时后端返回 404。 */
-export async function getModelPlaza(options?: { signal?: AbortSignal }): Promise<ModelPlazaResponse> {
+export async function getModelPlaza(options?: {
+  signal?: AbortSignal
+  performanceWindow?: PlazaPerformanceWindow
+}): Promise<ModelPlazaResponse> {
   const { data } = await apiClient.get<ModelPlazaResponse>('/model-plaza', {
-    signal: options?.signal
+    signal: options?.signal,
+    params: options?.performanceWindow ? { performance_window: options.performanceWindow } : undefined
   })
   return data
 }
@@ -99,3 +140,4 @@ export async function getModelPlaza(options?: { signal?: AbortSignal }): Promise
 export const modelPlazaAPI = { getModelPlaza }
 
 export default modelPlazaAPI
+

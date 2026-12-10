@@ -284,6 +284,273 @@ func (r *channelMonitorV2Repository) GetSnapshot(ctx context.Context, filter ser
 	return result, nil
 }
 
+type userSeriesCounts struct {
+	success int64
+	errors  int64
+}
+
+func (r *channelMonitorV2Repository) GetUserModels(ctx context.Context, filter service.ChannelMonitorV2Filter, cfg service.ChannelMonitorV2Config) ([]service.ChannelMonitorV2UserModelRow, error) {
+	if channelMonitorV2RestrictedGroupScopeEmpty(filter, cfg) {
+		return []service.ChannelMonitorV2UserModelRow{}, nil
+	}
+	coverage, err := r.loadCoverage(ctx, filter)
+	if err != nil {
+		return nil, err
+	}
+	filter = channelMonitorV2CommonCoverageFilter(filter, *coverage)
+
+	type userModelGroupAccumulator struct {
+		groupID     int64
+		accumulator *metricAccumulator
+		series      []service.ChannelMonitorV2UserSuccessPoint
+	}
+	type userModelAccumulator struct {
+		row         service.ChannelMonitorV2UserModelRow
+		accumulator *metricAccumulator
+		groups      map[int64]*userModelGroupAccumulator
+	}
+	byModel := map[string]*userModelAccumulator{}
+	overallSeries := map[string]map[time.Time]userSeriesCounts{}
+
+	where, args, _ := channelMonitorV2WhereWithRollup(filter, cfg, "m")
+	query := `SELECT MIN(m.platform),MIN(m.model),m.group_id,SUM(m.success_requests),SUM(m.error_requests),SUM(m.input_tokens),SUM(m.output_tokens),SUM(m.cache_creation_tokens),SUM(m.cache_read_tokens),SUM(m.ttft_sum_ms),SUM(m.ttft_count),SUM(m.duration_sum_ms),SUM(m.duration_count)
+		FROM ` + channelMonitorV2UserMetricsTable(filter) + ` m
+		JOIN users u ON u.id = m.user_id
+		` + where + ` AND u.role <> 'admin'
+		GROUP BY lower(m.platform),lower(m.model),m.group_id`
+	rows, err := r.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var platform, model string
+		var groupID int64
+		var fact channelMonitorV2Fact
+		if err := rows.Scan(&platform, &model, &groupID, &fact.Success, &fact.Errors, &fact.Input, &fact.Output, &fact.CacheCreation, &fact.CacheRead, &fact.TTFTSum, &fact.TTFTCount, &fact.DurationSum, &fact.DurationCount); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		key := strings.ToLower(platform) + "\x00" + strings.ToLower(model)
+		item := byModel[key]
+		if item == nil {
+			item = &userModelAccumulator{
+				row:         service.ChannelMonitorV2UserModelRow{Platform: platform, Model: model},
+				accumulator: newMetricAccumulator(),
+				groups:      map[int64]*userModelGroupAccumulator{},
+			}
+			byModel[key] = item
+		}
+		item.accumulator.addFact(fact)
+		groupItem := item.groups[groupID]
+		if groupItem == nil {
+			groupItem = &userModelGroupAccumulator{groupID: groupID, accumulator: newMetricAccumulator()}
+			item.groups[groupID] = groupItem
+		}
+		groupItem.accumulator.addFact(fact)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+
+	where, args, _ = channelMonitorV2WhereWithRollup(filter, cfg, "h")
+	query = `SELECT MIN(h.platform),MIN(h.model),h.group_id,h.metric,h.upper_bound_ms,SUM(h.sample_count)
+		FROM ` + channelMonitorV2HistogramTable(filter) + ` h
+		JOIN users u ON u.id = h.user_id
+		` + where + ` AND u.role <> 'admin'
+		GROUP BY lower(h.platform),lower(h.model),h.group_id,h.metric,h.upper_bound_ms`
+	rows, err = r.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var platform, model string
+		var groupID int64
+		var histogram channelMonitorV2Histogram
+		if err := rows.Scan(&platform, &model, &groupID, &histogram.Metric, &histogram.UpperBound, &histogram.Count); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		histogram.Platform = platform
+		histogram.Model = model
+		key := strings.ToLower(platform) + "\x00" + strings.ToLower(model)
+		item := byModel[key]
+		if item == nil {
+			continue
+		}
+		item.accumulator.addHistogram(histogram)
+		if groupItem := item.groups[groupID]; groupItem != nil {
+			groupItem.accumulator.addHistogram(histogram)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+
+	// Public performance cards show the last 24 hourly buckets. Keep series
+	// per model and group, while exposing only aggregate rates.
+	where, args, _ = channelMonitorV2WhereWithRollup(filter, cfg, "m")
+	query = `WITH hourly AS (
+		SELECT MIN(m.platform) AS platform, MIN(m.model) AS model, m.group_id,
+		       date_trunc('hour', m.bucket_start) AS bucket_start,
+		       SUM(m.success_requests) AS success_count,
+		       SUM(m.error_requests) AS error_count
+		FROM ` + channelMonitorV2UserMetricsTable(filter) + ` m
+		JOIN users u ON u.id = m.user_id
+		` + where + ` AND u.role <> 'admin'
+		GROUP BY lower(m.platform), lower(m.model), m.group_id, date_trunc('hour', m.bucket_start)
+	), ranked AS (
+		SELECT *, row_number() OVER (
+			PARTITION BY lower(platform), lower(model), group_id
+			ORDER BY bucket_start DESC
+		) AS rn
+		FROM hourly
+	)
+	SELECT platform, model, group_id, bucket_start, success_count, error_count
+	FROM ranked WHERE rn <= 24 ORDER BY bucket_start`
+	rows, err = r.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var platform, model string
+		var groupID int64
+		var bucket time.Time
+		var successCount, errorCount int64
+		if err := rows.Scan(&platform, &model, &groupID, &bucket, &successCount, &errorCount); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		key := strings.ToLower(platform) + "\x00" + strings.ToLower(model)
+		item := byModel[key]
+		if item == nil {
+			continue
+		}
+		groupItem := item.groups[groupID]
+		if groupItem == nil {
+			continue
+		}
+		point := service.ChannelMonitorV2UserSuccessPoint{BucketStart: bucket.UTC()}
+		if total := successCount + errorCount; total > 0 {
+			rate := float64(successCount) / float64(total)
+			point.SuccessRate = &rate
+		}
+		groupItem.series = append(groupItem.series, point)
+		buckets := overallSeries[key]
+		if buckets == nil {
+			buckets = map[time.Time]userSeriesCounts{}
+			overallSeries[key] = buckets
+		}
+		counts := buckets[bucket.UTC()]
+		counts.success += successCount
+		counts.errors += errorCount
+		buckets[bucket.UTC()] = counts
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+
+	minutes := coverage.DataThrough.Sub(coverage.CoverageStart).Minutes()
+	if minutes <= 0 {
+		minutes = 1
+	}
+	out := make([]service.ChannelMonitorV2UserModelRow, 0, len(byModel))
+	for key, item := range byModel {
+		item.row.Metrics = item.accumulator.metric(minutes, false)
+		item.row.AvgTPS = aggregateTPS(item.accumulator)
+		item.row.Health = service.ChannelMonitorV2HealthForWithThresholds(item.row.Metrics, cfg.HealthThresholds)
+		redactUserModelMetric(&item.row.Metrics)
+		item.row.RecentSuccessSeries = buildUserSuccessSeries(overallSeries[key])
+
+		groupIDs := make([]int64, 0, len(item.groups))
+		for groupID := range item.groups {
+			groupIDs = append(groupIDs, groupID)
+		}
+		sort.Slice(groupIDs, func(i, j int) bool { return groupIDs[i] < groupIDs[j] })
+		item.row.GroupMetrics = make([]service.ChannelMonitorV2UserModelGroupMetrics, 0, len(groupIDs))
+		for _, groupID := range groupIDs {
+			groupItem := item.groups[groupID]
+			metric := groupItem.accumulator.metric(minutes, false)
+			redactUserModelMetric(&metric)
+			item.row.GroupMetrics = append(item.row.GroupMetrics, service.ChannelMonitorV2UserModelGroupMetrics{
+				GroupID:             groupID,
+				Metrics:             metric,
+				AvgTPS:              aggregateTPS(groupItem.accumulator),
+				RecentSuccessSeries: groupItem.series,
+			})
+		}
+		out = append(out, item.row)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Platform != out[j].Platform {
+			return out[i].Platform < out[j].Platform
+		}
+		return strings.ToLower(out[i].Model) < strings.ToLower(out[j].Model)
+	})
+	return out, nil
+}
+
+func aggregateTPS(a *metricAccumulator) *float64 {
+	if a == nil || a.durationSum <= 0 || a.output <= 0 {
+		return nil
+	}
+	tps := float64(a.output) * 1000 / float64(a.durationSum)
+	return &tps
+}
+
+func redactUserModelMetric(metric *service.ChannelMonitorV2Metric) {
+	if metric == nil {
+		return
+	}
+	metric.SuccessRequests = 0
+	metric.ErrorRequests = 0
+	metric.RequestCount = 0
+	metric.InputTokens = 0
+	metric.OutputTokens = 0
+	metric.CacheCreationTokens = 0
+	metric.CacheReadTokens = 0
+	metric.TokenCount = 0
+	metric.RPM = 0
+	metric.TPM = 0
+	metric.CacheRateNumerator = 0
+	metric.CacheRateDenominator = 0
+	metric.TTFT.SampleCount = 0
+	metric.Duration.SampleCount = 0
+}
+
+func buildUserSuccessSeries(buckets map[time.Time]userSeriesCounts) []service.ChannelMonitorV2UserSuccessPoint {
+	if len(buckets) == 0 {
+		return nil
+	}
+	times := make([]time.Time, 0, len(buckets))
+	for bucket := range buckets {
+		times = append(times, bucket)
+	}
+	sort.Slice(times, func(i, j int) bool { return times[i].Before(times[j]) })
+	out := make([]service.ChannelMonitorV2UserSuccessPoint, 0, len(times))
+	for _, bucket := range times {
+		counts := buckets[bucket]
+		point := service.ChannelMonitorV2UserSuccessPoint{BucketStart: bucket}
+		if total := counts.success + counts.errors; total > 0 {
+			rate := float64(counts.success) / float64(total)
+			point.SuccessRate = &rate
+		}
+		out = append(out, point)
+	}
+	return out
+}
+
 func (r *channelMonitorV2Repository) GetModels(ctx context.Context, filter service.ChannelMonitorV2Filter, cfg service.ChannelMonitorV2Config, admin bool) (*service.ChannelMonitorV2List[service.ChannelMonitorV2ModelRow], error) {
 	if channelMonitorV2RestrictedGroupScopeEmpty(filter, cfg) {
 		return &service.ChannelMonitorV2List[service.ChannelMonitorV2ModelRow]{Items: []service.ChannelMonitorV2ModelRow{}}, nil
@@ -1015,9 +1282,11 @@ func (r *channelMonitorV2Repository) loadHistograms(ctx context.Context, filter 
 
 func (r *channelMonitorV2Repository) GetAggregationWatermark(ctx context.Context) (*service.ChannelMonitorV2AggregationWatermark, error) {
 	var usageStart, errorStart, dataThrough, computed, backfill sql.NullTime
+	var usageLogID, errorLogID sql.NullInt64
 	err := r.db.QueryRowContext(ctx, `
-		SELECT usage_coverage_start, error_coverage_start, data_through, last_successful_at, backfill_cursor
-		FROM channel_monitor_v2_watermarks WHERE id = 1`).Scan(&usageStart, &errorStart, &dataThrough, &computed, &backfill)
+		SELECT usage_coverage_start, error_coverage_start, data_through, last_successful_at, backfill_cursor,
+		       usage_log_id, error_log_id
+		FROM channel_monitor_v2_watermarks WHERE id = 1`).Scan(&usageStart, &errorStart, &dataThrough, &computed, &backfill, &usageLogID, &errorLogID)
 	if err == sql.ErrNoRows {
 		return &service.ChannelMonitorV2AggregationWatermark{}, nil
 	}
@@ -1039,6 +1308,12 @@ func (r *channelMonitorV2Repository) GetAggregationWatermark(ctx context.Context
 	}
 	if backfill.Valid {
 		out.BackfillCursor = backfill.Time.UTC()
+	}
+	if usageLogID.Valid {
+		out.UsageLogID = usageLogID.Int64
+	}
+	if errorLogID.Valid {
+		out.ErrorLogID = errorLogID.Int64
 	}
 	return out, nil
 }

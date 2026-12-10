@@ -112,6 +112,12 @@ func (s *BillingService) ResolveContextPricingSchedule(ctx context.Context, reso
 		Resolver:       resolver,
 		Resolved:       resolved,
 	}
+	if isDeepSeekModel(in.Model) {
+		// Model-plaza tiers are standard/off-peak prices. Time multipliers are
+		// applied separately in the UI and at actual billing time, so probe on a
+		// deterministic weekday off-peak instant instead of the wall clock.
+		req.PricingAt = time.Date(2026, time.January, 5, 12, 0, 0, 0, time.UTC)
+	}
 	probe := func(tokens UsageTokens) (*CostBreakdown, error) {
 		r := req
 		r.Tokens = tokens

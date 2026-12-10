@@ -14,6 +14,7 @@ type announcementEmailBatchRepoStub struct {
 	processedCount int
 	retryID        int64
 	failedCount    int
+	skippedCount   int
 	lastError      string
 }
 
@@ -23,18 +24,31 @@ func (*announcementEmailBatchRepoStub) ClaimDue(context.Context, time.Duration) 
 
 func (*announcementEmailBatchRepoStub) RefreshLock(context.Context, int64) error { return nil }
 
-func (s *announcementEmailBatchRepoStub) MarkCompleted(_ context.Context, id int64, processedCount int) error {
+func (s *announcementEmailBatchRepoStub) MarkCompleted(_ context.Context, id int64, processedCount, skippedCount int) error {
 	s.completedID = id
 	s.processedCount = processedCount
+	s.skippedCount = skippedCount
 	return nil
 }
 
-func (s *announcementEmailBatchRepoStub) MarkRetry(_ context.Context, id int64, processedCount, failedCount int, lastError string, _ time.Time) error {
+func (s *announcementEmailBatchRepoStub) MarkRetry(_ context.Context, id int64, processedCount, skippedCount, failedCount int, lastError string, _ time.Time) error {
 	s.retryID = id
 	s.processedCount = processedCount
 	s.failedCount = failedCount
 	s.lastError = lastError
 	return nil
+}
+
+func (*announcementEmailBatchRepoStub) SaveProviderState(context.Context, int64, string, AnnouncementEmailProviderSnapshot, int, int, int, string, time.Time) error {
+	return nil
+}
+
+func (*announcementEmailBatchRepoStub) ReserveProviderRequestSlot(context.Context, string, time.Duration) (time.Duration, error) {
+	return 0, nil
+}
+
+func (*announcementEmailBatchRepoStub) SumProviderRecipientsSince(context.Context, string, time.Time) (int, error) {
+	return 0, nil
 }
 
 func (*announcementEmailBatchRepoStub) ListByAnnouncement(context.Context, int64) ([]AnnouncementEmailBatch, error) {
@@ -95,4 +109,12 @@ func TestPersistentAnnouncementBatchMarksCompleted(t *testing.T) {
 	require.Equal(t, int64(10), repo.completedID)
 	require.Equal(t, 2, repo.processedCount)
 	require.Zero(t, repo.retryID)
+}
+
+func TestSanitizeAnnouncementEmailErrorRedactsRecipientAddresses(t *testing.T) {
+	err := errors.New("smtp rejected user@example.com and second@example.org")
+	message := sanitizeAnnouncementEmailError(err)
+	require.NotContains(t, message, "user@example.com")
+	require.NotContains(t, message, "second@example.org")
+	require.Contains(t, message, "[redacted-email:")
 }

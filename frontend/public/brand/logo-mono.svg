@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-labelledby="title desc">
+  <title id="title">SuperAI minimal mark</title>
+  <desc id="desc">A minimal orange S monogram on a warm surface.</desc>
+  <defs>
+    <linearGradient id="mono-bg" x1="80" y1="50" x2="430" y2="462" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFFDFB"/>
+      <stop offset="1" stop-color="#F8F1EA"/>
+    </linearGradient>
+    <linearGradient id="mono-brand" x1="155" y1="145" x2="370" y2="385" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFB37E"/>
+      <stop offset=".45" stop-color="#FB6415"/>
+      <stop offset="1" stop-color="#C0410B"/>
+    </linearGradient>
+  </defs>
+  <rect x="16" y="16" width="480" height="480" rx="120" fill="url(#mono-bg)"/>
+  <rect x="17" y="17" width="478" height="478" rx="119" fill="none" stroke="#E8DDD3" stroke-width="2"/>
+  <path d="M349 157H233C185 157 156 179 156 216C156 250 180 269 225 269H292C340 269 364 289 364 326C364 362 335 383 287 383H164" fill="none" stroke="url(#mono-brand)" stroke-width="50" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="349" cy="157" r="15" fill="#FB6415"/>
+  <circle cx="164" cy="383" r="15" fill="#C0410B"/>
+</svg>

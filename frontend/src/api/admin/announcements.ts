@@ -6,6 +6,7 @@ import { apiClient } from '../client'
 import type {
   Announcement,
   AnnouncementEmailBatch,
+  AnnouncementTargeting,
   AnnouncementUserReadStatus,
   BasePaginationResponse,
   CreateAnnouncementRequest,
@@ -75,6 +76,12 @@ export async function getReadStatus(
   return data
 }
 
+export async function previewEmailRecipients(
+  targeting: AnnouncementTargeting
+): Promise<{ recipient_count: number }> {
+  const { data } = await apiClient.post<{ recipient_count: number }>('/admin/announcements/email-preview', { targeting })
+  return data
+}
 export async function getEmailBatches(id: number, options?: { signal?: AbortSignal }): Promise<AnnouncementEmailBatch[]> {
   const { data } = await apiClient.get<AnnouncementEmailBatch[]>(`/admin/announcements/${id}/email-batches`, {
     signal: options?.signal
@@ -89,7 +96,11 @@ const announcementsAPI = {
   update,
   delete: deleteAnnouncement,
   getReadStatus,
+  previewEmailRecipients,
   getEmailBatches
 }
 
 export default announcementsAPI
+
+
+

@@ -57,6 +57,15 @@ type SystemSettings struct {
 	SMTPFrom               string `json:"smtp_from_email"`
 	SMTPFromName           string `json:"smtp_from_name"`
 	SMTPUseTLS             bool   `json:"smtp_use_tls"`
+
+	EmailDeliveryProvider        string `json:"email_delivery_provider"`
+	EmailKGBaseURL               string `json:"email_kg_base_url"`
+	EmailKGAPIKeyConfigured      bool   `json:"email_kg_api_key_configured"`
+	EmailKGFrom                  string `json:"email_kg_from"`
+	EmailKGFromName              string `json:"email_kg_from_name"`
+	EmailKGRequestTimeoutSeconds int    `json:"email_kg_request_timeout_seconds"`
+	EmailKGPollIntervalSeconds   int    `json:"email_kg_poll_interval_seconds"`
+	EmailKGDailyRecipientLimit   int    `json:"email_kg_daily_recipient_limit"`
 	// 地区访问限制（网页拦截；API 路径不受影响）
 	RegionBlockEnabled          bool     `json:"region_block_enabled"`
 	RegionBlockBlockedCountries []string `json:"region_block_blocked_countries"`
