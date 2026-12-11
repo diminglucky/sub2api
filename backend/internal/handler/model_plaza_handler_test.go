@@ -311,8 +311,53 @@ func TestModelPlazaHandler_VaryKeepsCORSOrigin(t *testing.T) {
 	}
 }
 
+func TestMergeLowestWindowTTFT(t *testing.T) {
+	avg24 := 11000.0
+	p5024 := int64(11000)
+	avgGroup24 := 12000.0
+	p50Group24 := int64(12000)
+	target := []service.ChannelMonitorV2UserModelRow{{
+		Platform: "openai",
+		Model:    "gpt-6.2-astra",
+		Metrics: service.ChannelMonitorV2Metric{
+			TTFT: service.ChannelMonitorV2Latency{AvgMs: &avg24, P50Ms: &p5024},
+		},
+		GroupMetrics: []service.ChannelMonitorV2UserModelGroupMetrics{{
+			GroupID: 1,
+			Metrics: service.ChannelMonitorV2Metric{
+				TTFT: service.ChannelMonitorV2Latency{AvgMs: &avgGroup24, P50Ms: &p50Group24},
+			},
+		}},
+	}}
+	avg1h := 2300.0
+	p501h := int64(2400)
+	avgGroup1h := 2800.0
+	p50Group1h := int64(2900)
+	candidate := []service.ChannelMonitorV2UserModelRow{{
+		Platform: "openai",
+		Model:    "gpt-6.2-astra",
+		Metrics: service.ChannelMonitorV2Metric{
+			TTFT: service.ChannelMonitorV2Latency{AvgMs: &avg1h, P50Ms: &p501h},
+		},
+		GroupMetrics: []service.ChannelMonitorV2UserModelGroupMetrics{{
+			GroupID: 1,
+			Metrics: service.ChannelMonitorV2Metric{
+				TTFT: service.ChannelMonitorV2Latency{AvgMs: &avgGroup1h, P50Ms: &p50Group1h},
+			},
+		}},
+	}}
+
+	mergeLowestWindowTTFT(target, candidate)
+
+	require.InDelta(t, avg1h, *target[0].Metrics.TTFT.AvgMs, 0.0001)
+	require.Equal(t, p501h, *target[0].Metrics.TTFT.P50Ms)
+	require.InDelta(t, avgGroup1h, *target[0].GroupMetrics[0].Metrics.TTFT.AvgMs, 0.0001)
+	require.Equal(t, p50Group1h, *target[0].GroupMetrics[0].Metrics.TTFT.P50Ms)
+}
+
 func TestBuildModelPlazaSummariesMergesGroupsAndUserPerformance(t *testing.T) {
 	ttft := int64(850)
+	ttftAvg := 640.5
 	duration := int64(12000)
 	tps := 24.8
 	seriesRate := 1.0
@@ -325,7 +370,7 @@ func TestBuildModelPlazaSummariesMergesGroupsAndUserPerformance(t *testing.T) {
 		Model:    "gpt-5.6",
 		Metrics: service.ChannelMonitorV2Metric{
 			SuccessRate: 0.99,
-			TTFT:        service.ChannelMonitorV2Latency{P50Ms: &ttft},
+			TTFT:        service.ChannelMonitorV2Latency{AvgMs: &ttftAvg, P50Ms: &ttft},
 			Duration:    service.ChannelMonitorV2Latency{P50Ms: &duration},
 		},
 		AvgTPS: &tps,
@@ -338,7 +383,7 @@ func TestBuildModelPlazaSummariesMergesGroupsAndUserPerformance(t *testing.T) {
 				GroupID: 1,
 				Metrics: service.ChannelMonitorV2Metric{
 					SuccessRate: 0.98,
-					TTFT:        service.ChannelMonitorV2Latency{P50Ms: &ttft},
+					TTFT:        service.ChannelMonitorV2Latency{AvgMs: &ttftAvg, P50Ms: &ttft},
 					Duration:    service.ChannelMonitorV2Latency{P50Ms: &duration},
 				},
 				AvgTPS: &tps,
@@ -367,6 +412,7 @@ func TestBuildModelPlazaSummariesMergesGroupsAndUserPerformance(t *testing.T) {
 	require.NotContains(t, string(encoded), "active_users")
 	require.InDelta(t, 0.99, got[0].Performance.SuccessRate, 0.0001)
 	require.Equal(t, ttft, *got[0].Performance.TTFTP50Ms)
+	require.InDelta(t, ttftAvg, *got[0].Performance.TTFTAvgMs, 0.0001)
 	require.Equal(t, duration, *got[0].Performance.DurationP50Ms)
 	require.Equal(t, tps, *got[0].Performance.AvgTPS)
 	require.Len(t, got[0].Performance.RecentSuccessSeries, 1)

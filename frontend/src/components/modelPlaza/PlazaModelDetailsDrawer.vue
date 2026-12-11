@@ -66,7 +66,14 @@
                         </div>
                       </td>
                       <td class="px-3 py-3 text-right font-mono font-semibold text-primary-600 dark:text-primary-400">{{ formatPlazaRate(row.rate) }}x</td>
-                      <td class="px-3 py-3 text-right"><span v-if="row.performance" class="inline-flex items-center gap-1.5 font-mono text-xs font-semibold" :class="performanceTone(row.performance)"><span class="h-1.5 w-1.5 rounded-full bg-current"></span>{{ performanceRate(row.performance) }}</span><span v-else class="text-slate-300 dark:text-dark-600">—</span></td>
+                      <td class="px-3 py-3 text-right">
+                        <div v-if="row.performance" class="ml-auto flex min-w-[8.5rem] flex-col items-end gap-0.5 font-mono text-[11px]">
+                          <span class="inline-flex items-center gap-1.5 font-semibold" :class="performanceTone(row.performance)"><span class="h-1.5 w-1.5 rounded-full bg-current"></span>{{ performanceRate(row.performance) }}</span>
+                          <span class="text-slate-500 dark:text-dark-400">{{ t('modelPlaza.cards.latency') }} {{ performanceLatency(row.performance) }}</span>
+                          <span class="text-slate-500 dark:text-dark-400">{{ t('modelPlaza.cards.throughput') }} {{ performanceThroughput(row.performance) }}</span>
+                        </div>
+                        <span v-else class="text-slate-300 dark:text-dark-600">—</span>
+                      </td>
                       <td v-for="label in imageTierLabels" :key="label" class="px-3 py-3 text-right font-mono text-slate-700 dark:text-dark-200">{{ row.tierPrices[label] ?? '-' }}</td>
                     </tr>
                   </tbody>
@@ -94,7 +101,14 @@
                         </div>
                       </td>
                       <td class="px-3 py-3 text-right font-mono font-semibold text-primary-600 dark:text-primary-400">{{ formatPlazaRate(row.rate) }}x</td>
-                      <td class="px-3 py-3 text-right"><span v-if="row.performance" class="inline-flex items-center gap-1.5 font-mono text-xs font-semibold" :class="performanceTone(row.performance)"><span class="h-1.5 w-1.5 rounded-full bg-current"></span>{{ performanceRate(row.performance) }}</span><span v-else class="text-slate-300 dark:text-dark-600">—</span></td>
+                      <td class="px-3 py-3 text-right">
+                        <div v-if="row.performance" class="ml-auto flex min-w-[8.5rem] flex-col items-end gap-0.5 font-mono text-[11px]">
+                          <span class="inline-flex items-center gap-1.5 font-semibold" :class="performanceTone(row.performance)"><span class="h-1.5 w-1.5 rounded-full bg-current"></span>{{ performanceRate(row.performance) }}</span>
+                          <span class="text-slate-500 dark:text-dark-400">{{ t('modelPlaza.cards.latency') }} {{ performanceLatency(row.performance) }}</span>
+                          <span class="text-slate-500 dark:text-dark-400">{{ t('modelPlaza.cards.throughput') }} {{ performanceThroughput(row.performance) }}</span>
+                        </div>
+                        <span v-else class="text-slate-300 dark:text-dark-600">—</span>
+                      </td>
                       <td class="px-3 py-3 text-right font-mono text-slate-700 dark:text-dark-200">{{ row.input }}</td>
                       <td class="px-3 py-3 text-right font-mono text-slate-700 dark:text-dark-200">{{ row.output }}</td>
                       <td class="px-3 py-3 text-right font-mono text-slate-700 dark:text-dark-200">{{ row.cacheWrite }}</td>
@@ -133,13 +147,14 @@ import Icon from '@/components/icons/Icon.vue'
 import PlatformIcon from '@/components/common/PlatformIcon.vue'
 import PlazaModelPerformanceStrip from './PlazaModelPerformanceStrip.vue'
 import { platformDisplayName } from '@/constants/platformCatalog'
-import { formatScaled } from '@/utils/pricing'
 import { BILLING_MODE_IMAGE, BILLING_MODE_VIDEO } from '@/constants/channel'
 import type { GroupPlatform } from '@/types'
 import type { ModelPlazaGroup, PlazaModel, PlazaModelGroupPerformance, PlazaPerformanceWindow } from '@/api/modelPlaza'
 import {
   formatPlazaOfficialPrice,
   formatPlazaRate,
+  formatPlazaRequestPrice,
+  formatPlazaTokenPrice,
   resolvePlazaRequestPriceTiers,
   resolvePlazaTimePricing,
   type PlazaModelCardData,
@@ -196,12 +211,14 @@ const groupRows = computed(() => {
     cacheRead: string
     tierPrices: Record<string, string>
     performance: PlazaModelGroupPerformance | null
+    priceRate: number
     timeMultiplier: number
     current: boolean
   }>()
   for (const { group, model } of matchedGroups.value) {
     const timeMultiplier = resolvePlazaTimePricing(model.time_pricing, props.now).multiplier
-    const rate = effectiveRate(group, model) * timeMultiplier
+    const rate = effectiveRate(group, model)
+    const priceRate = rate * timeMultiplier
     const pricing = model.pricing
     const tiers = resolvePlazaRequestPriceTiers(group, model)
     let row = byGroup.get(group.id)
@@ -210,19 +227,20 @@ const groupRows = computed(() => {
         id: group.id,
         name: group.name,
         rate,
-        input: formatUnitPrice(pricing?.input_price, rate),
-        output: formatUnitPrice(pricing?.output_price, rate),
-        cacheWrite: formatUnitPrice(pricing?.cache_write_price, rate),
-        cacheRead: formatUnitPrice(pricing?.cache_read_price, rate),
+        input: formatUnitPrice(pricing?.input_price, priceRate),
+        output: formatUnitPrice(pricing?.output_price, priceRate),
+        cacheWrite: formatUnitPrice(pricing?.cache_write_price, priceRate),
+        cacheRead: formatUnitPrice(pricing?.cache_read_price, priceRate),
         tierPrices: {},
         performance: groupPerformanceById.value.get(group.id) ?? null,
+        priceRate,
         timeMultiplier,
         current: group.id === props.card?.group?.id,
       }
       byGroup.set(group.id, row)
     }
     for (const tier of tiers) {
-      if (tier.label) row.tierPrices[tier.label] = formatRequestPrice(tier.price)
+      if (tier.label) row.tierPrices[tier.label] = formatRequestPrice(tier.price * timeMultiplier)
     }
   }
   return [...byGroup.values()].sort((a, b) => a.rate - b.rate || a.name.localeCompare(b.name))
@@ -234,6 +252,7 @@ const selectedPerformance = computed(() => {
 const selectedGroupName = computed(() =>
   groupRows.value.find(row => row.id === selectedPerformanceGroupId.value)?.name ?? '',
 )
+
 
 watch(
   () => [props.open, props.card?.key, props.card?.group?.id, groupRows.value.map(row => row.id).join(',')],
@@ -285,6 +304,16 @@ function performanceRate(performance: PlazaModelGroupPerformance): string {
   if (raw == null || !Number.isFinite(raw)) return '—'
   return Math.max(0, Math.min(100, raw <= 1 ? raw * 100 : raw)).toFixed(2) + '%'
 }
+function performanceLatency(performance: PlazaModelGroupPerformance): string {
+  const ms = performance.ttft_avg_ms ?? performance.ttft_p50_ms
+  if (ms == null || !Number.isFinite(ms) || ms <= 0) return '—'
+  return ms >= 1000 ? (ms / 1000).toFixed(2) + 's' : Math.round(ms) + 'ms'
+}
+function performanceThroughput(performance: PlazaModelGroupPerformance): string {
+  const tps = performance.avg_tps
+  if (tps == null || !Number.isFinite(tps) || tps <= 0) return '—t/s'
+  return tps.toFixed(1) + ' t/s'
+}
 function performanceTone(performance: PlazaModelGroupPerformance): string {
   const rate = Number.parseFloat(performanceRate(performance))
   if (!Number.isFinite(rate)) return 'text-slate-400 dark:text-dark-500'
@@ -294,11 +323,10 @@ function performanceTone(performance: PlazaModelGroupPerformance): string {
 }
 
 function formatRequestPrice(value: number): string {
-  return formatScaled(value, 1, 2)
+  return formatPlazaRequestPrice(value, props.card?.usdToCnyRate)
 }
 function formatUnitPrice(value: number | null | undefined, rate = 1): string {
-  if (value == null) return '-'
-  return formatScaled(value * rate, 1_000_000, 2)
+  return formatPlazaTokenPrice(value == null ? null : value * rate, '1M', props.card?.usdToCnyRate)
 }
 
 function onKeydown(event: KeyboardEvent) {

@@ -82,10 +82,15 @@ type ChannelMonitorV2Filter struct {
 	// the unrestricted admin/configured scope represented by an empty slice.
 	AllowedGroupIDs []int64
 	RestrictGroups  bool
-	Models          []string
-	Start           time.Time
-	End             time.Time
-	Bucket          time.Duration
+	// IgnoreConfiguredScope makes the request scope authoritative instead of
+	// intersecting it with the admin monitor configuration. It is used by the
+	// public model plaza so visible groups keep their performance data even when
+	// operators have configured a narrower dashboard scope.
+	IgnoreConfiguredScope bool
+	Models                []string
+	Start                 time.Time
+	End                   time.Time
+	Bucket                time.Duration
 }
 
 type ChannelMonitorV2Metric struct {
@@ -487,6 +492,10 @@ func (s *ChannelMonitorV2Service) ParseFilter(rangeValue string, platforms, mode
 	switch strings.TrimSpace(rangeValue) {
 	case "", "90m":
 		rangeValue, window, bucket = "90m", 90*time.Minute, 5*time.Minute
+	case "1h":
+		window, bucket = time.Hour, 5*time.Minute
+	case "12h":
+		window, bucket = 12*time.Hour, time.Hour
 	case "24h":
 		window, bucket = 24*time.Hour, time.Hour
 	case "7d":

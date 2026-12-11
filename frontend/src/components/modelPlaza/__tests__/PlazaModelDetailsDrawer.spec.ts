@@ -112,12 +112,11 @@ describe('PlazaModelDetailsDrawer', () => {
 
     expect(official.text()).toContain('$5.00')
     expect(official.text()).toContain('$25.00')
-    expect(official.text()).toContain('¥36.00')
-    expect(official.text()).toContain('¥180.00')
+    expect(official.text()).toContain('modelPlaza.cards.unitUsdM')
     expect(groupPricing.text()).toContain('Claude Pro')
     expect(groupPricing.text()).toContain('Claude Team')
-    expect(groupPricing.text()).toContain('¥4.25')
     expect(groupPricing.text()).toContain('¥2.50')
+    expect(groupPricing.text()).toContain('¥4.25')
     const groupNames = wrapper.findAll('[data-testid="group-pricing-row"]').map(row => row.findAll('td')[0].text())
     expect(groupNames[0]).toContain('Claude Team')
     expect(groupNames[1]).toContain('Claude Pro')
@@ -125,6 +124,57 @@ describe('PlazaModelDetailsDrawer', () => {
       official.element.compareDocumentPosition(groupPricing.element) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy()
   })
+  it('shows each group own TTFT and throughput in its performance cell', () => {
+    const wrapper = mountDrawer()
+    const rows = wrapper.findAll('[data-testid="group-pricing-row"]')
+    const pro = rows.find(row => row.text().includes('Claude Pro'))
+    const team = rows.find(row => row.text().includes('Claude Team'))
+
+    expect(pro?.text()).toContain('800ms')
+    expect(pro?.text()).toContain('22.0 t/s')
+    expect(team?.text()).toContain('1.20s')
+    expect(team?.text()).toContain('11.0 t/s')
+  })
+
+  it('keeps the base group rate while applying time pricing to its row prices', () => {
+    const timeModel = {
+      ...model,
+      pricing: { ...pricing, input_price: 0.15e-6, output_price: 0.6e-6, cache_read_price: 0.003e-6 },
+      time_pricing: {
+        timezone: 'Asia/Shanghai',
+        periods: [{ start_time: '14:00', end_time: '18:00', multiplier: 2 }]
+      }
+    }
+    const timeGroup = {
+      ...groups[0],
+      rate_multiplier: 0.4,
+      user_rate_multiplier: null,
+      models: [timeModel]
+    } as unknown as ModelPlazaGroup
+    const timeCard = {
+      ...card,
+      key: 'anthropic\u0000claude-opus-5',
+      groupIds: [timeGroup.id],
+      group: timeGroup,
+      model: timeModel,
+      effectiveRate: 0.4,
+      inputPricePerToken: 0.06e-6,
+      outputPricePerToken: 0.24e-6,
+      cacheReadPricePerToken: 0.003e-6,
+      sourceNames: ['claude-opus-5']
+    } as PlazaModelCardData
+    const wrapper = mount(PlazaModelDetailsDrawer, {
+      props: { open: true, card: timeCard, groups: [timeGroup], window: '24h', now: new Date('2026-12-10T06:30:00Z') },
+      global: { stubs: { Teleport: true, Transition: false, Icon: true, PlatformIcon: true, GroupBadge: true, PlazaModelPricingTable: true } },
+    })
+
+    const rowText = wrapper.get('[data-testid="group-pricing-row"]').text()
+    expect(rowText).toContain('0.4x')
+    expect(rowText).toContain('¥0.12')
+    expect(rowText).toContain('¥0.48')
+    expect(rowText).not.toContain('0.8x')
+  })
+
   it('switches the performance panel when a different group is selected', async () => {
     const wrapper = mountDrawer()
 
@@ -137,7 +187,10 @@ describe('PlazaModelDetailsDrawer', () => {
     await teamRow!.trigger('click')
 
     expect(wrapper.get('[data-testid="selected-performance-group"]').text()).toContain('Claude Team')
-    expect(wrapper.get('[data-testid="model-performance"]').text()).toContain('88.00%')
+    const performanceText = wrapper.get('[data-testid="model-performance"]').text()
+    expect(performanceText).toContain('88.00%')
+    expect(performanceText).toContain('1.20s')
+    expect(performanceText).toContain('11.0 t/s')
   })
 
   it('shows one image group row with all resolution tiers from merged source names', () => {

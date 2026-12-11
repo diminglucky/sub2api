@@ -10,7 +10,7 @@
           <span v-for="(sample, index) in statusBars" :key="index" data-testid="performance-status-bar" role="img" :aria-label="barTitle(sample)" :title="barTitle(sample)" class="h-full w-[3px] shrink-0 rounded-sm" :class="barClass(sample.rate)"></span>
         </dd>
       </div>
-      <div class="shrink-0" :title="t('modelPlaza.cards.latency')">
+      <div class="shrink-0" :title="t('modelPlaza.cards.latencyHint')">
         <dt class="text-[11px] leading-4 text-gray-400 dark:text-dark-500">{{ t('modelPlaza.cards.latency') }}</dt>
         <dd class="mt-1 whitespace-nowrap font-mono text-gray-700 dark:text-dark-200">{{ latencyLabel }}</dd>
       </div>
@@ -29,7 +29,7 @@
         <p class="mt-1 font-mono text-lg font-semibold" :class="successTextClass">{{ successRateLabel }}</p>
       </div>
       <div class="rounded-lg border border-gray-100 bg-gray-50/70 p-3 dark:border-dark-800 dark:bg-dark-950/40">
-        <p class="text-[10px] font-medium uppercase tracking-wider text-gray-400 dark:text-dark-500">{{ t('modelPlaza.cards.latency') }}</p>
+        <p class="text-[10px] font-medium uppercase tracking-wider text-gray-400 dark:text-dark-500" :title="t('modelPlaza.cards.latencyHint')">{{ t('modelPlaza.cards.latency') }}</p>
         <p class="mt-1 font-mono text-lg font-semibold text-gray-950 dark:text-white">{{ latencyLabel }}</p>
       </div>
       <div class="rounded-lg border border-gray-100 bg-gray-50/70 p-3 dark:border-dark-800 dark:bg-dark-950/40">
@@ -100,7 +100,7 @@ function barTitle(sample: StatusBarSample): string {
   return time + ' · ' + t('modelPlaza.cards.status') + ' ' + sample.rate.toFixed(2) + '%'
 }
 const latencyLabel = computed(() => {
-  const ms = props.performance?.duration_p50_ms ?? props.performance?.ttft_p50_ms ?? null
+  const ms = props.performance?.ttft_avg_ms ?? props.performance?.ttft_p50_ms ?? null
   if (ms == null || !Number.isFinite(ms) || ms <= 0) return '—s'
   return ms >= 1000 ? (ms / 1000).toFixed(2) + 's' : Math.round(ms) + 'ms'
 })

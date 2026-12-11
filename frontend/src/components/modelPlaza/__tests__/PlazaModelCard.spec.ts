@@ -18,6 +18,7 @@ const card: PlazaModelCardData = {
   performance: {
     window: '24h',
     success_rate: 0.995,
+    ttft_avg_ms: 640,
     ttft_p50_ms: 850,
     duration_p50_ms: 12000,
     avg_tps: 24.8,
@@ -47,7 +48,7 @@ describe('PlazaModelCard', () => {
     expect(wrapper.text()).not.toContain('100')
     expect(wrapper.text()).not.toContain('modelPlaza.cards.activeUsers')
     expect(wrapper.text()).toContain('99.50%')
-    expect(wrapper.text()).toContain('12.00s')
+    expect(wrapper.text()).toContain('640ms')
     expect(wrapper.text()).toContain('24.8 t/s')
     expect(wrapper.text()).toContain('¥3.00')
     const statusBars = wrapper.get('[data-testid="performance-status-bars"]').findAll('[data-testid="performance-status-bar"]')
@@ -55,6 +56,92 @@ describe('PlazaModelCard', () => {
     expect(statusBars.at(-1)?.attributes('title')).toContain('95.00%')
   })
 
+  it('shows the fastest group TTFT and highest group throughput on the model card', () => {
+    const wrapper = mount(PlazaModelCard, {
+      props: {
+        card: {
+          ...card,
+          performance: {
+            ...card.performance!,
+            ttft_avg_ms: 5000,
+            avg_tps: 5
+          },
+          performanceByGroup: [
+            { group_id: 1, window: '24h', success_rate: 0.99, ttft_avg_ms: 1200, ttft_p50_ms: 1300, duration_p50_ms: 12000, avg_tps: 22 },
+            { group_id: 2, window: '24h', success_rate: 0.98, ttft_avg_ms: 800, ttft_p50_ms: 850, duration_p50_ms: 9000, avg_tps: 35 }
+          ]
+        },
+        unit: '1M',
+        window: '24h'
+      }
+    })
+
+    const text = wrapper.text()
+    expect(text).toContain('800ms')
+    expect(text).toContain('35.0 t/s')
+    expect(text).not.toContain('5.00s')
+  })
+
+  it('falls back to histogram P50 for older backends without an average TTFT', () => {
+    const wrapper = mount(PlazaModelCard, {
+      props: {
+        card: {
+          ...card,
+          performance: {
+            ...card.performance!,
+            ttft_avg_ms: undefined,
+            ttft_p50_ms: 850
+          }
+        },
+        unit: '1M',
+        window: '24h'
+      }
+    })
+
+    expect(wrapper.text()).toContain('850ms')
+  })
+
+  it('does not substitute total duration when first-token latency is missing', () => {
+    const wrapper = mount(PlazaModelCard, {
+      props: {
+        card: {
+          ...card,
+          performance: {
+            ...card.performance!,
+            ttft_avg_ms: null,
+            ttft_p50_ms: null,
+            duration_p50_ms: 15000
+          }
+        },
+        unit: '1M',
+        window: '24h'
+      }
+    })
+
+    expect(wrapper.text()).toContain('—s')
+    expect(wrapper.text()).not.toContain('15.00s')
+  })
+  it('shows configured paid token prices directly as CNY', () => {
+    const wrapper = mount(PlazaModelCard, {
+      props: {
+        card: {
+          ...card,
+          platform: 'deepseek',
+          usdToCnyRate: 7.2,
+          effectiveRate: 0.12,
+          inputPricePerToken: 0.15e-6,
+          outputPricePerToken: 0.6e-6,
+          cacheReadPricePerToken: 0.003e-6
+        },
+        unit: '1M',
+        window: '24h'
+      }
+    })
+
+    expect(wrapper.get('[data-testid="primary-input-price"]').text()).toBe('¥0.15')
+    expect(wrapper.get('[data-testid="primary-output-price"]').text()).toBe('¥0.60')
+    expect(wrapper.get('[data-testid="primary-cache-price"]').text()).toBe('¥0.003')
+  })
   it('shows all image resolution prices with the paid tier price', () => {
     const wrapper = mount(PlazaModelCard, {
       props: {
@@ -63,6 +150,7 @@ describe('PlazaModelCard', () => {
           key: 'openai\u0000image:gpt 生图',
           name: 'gpt 生图',
           billingMode: 'image',
+          usdToCnyRate: 7.2,
           requestPrice: 0.08,
           requestPriceTiers: [
             { label: '1K', price: 0.08 },
@@ -119,6 +207,38 @@ describe('PlazaModelCard', () => {
     expect(wrapper.get('[data-testid="base-cache-price"]').text()).toContain('¥0.30')
     expect(wrapper.get('[data-testid="current-price-multiplier"]').text()).toContain('×2')
     expect(wrapper.get('[data-testid="active-time-pricing"]').text()).toContain('modelPlaza.cards.activeTimeMultiplier')
+  })
+
+  it('keeps the group rate unchanged while time pricing only changes paid prices', () => {
+    const wrapper = mount(PlazaModelCard, {
+      props: {
+        card: {
+          ...card,
+          effectiveRate: 0.4,
+          inputPricePerToken: 0.06e-6,
+          outputPricePerToken: 0.24e-6,
+          cacheReadPricePerToken: 0.003e-6,
+          model: {
+            name: 'deepseek-v4-flash',
+            platform: 'deepseek',
+            pricing: null,
+            official_pricing: null,
+            time_pricing: {
+              timezone: 'Asia/Shanghai',
+              periods: [{ start_time: '14:00', end_time: '18:00', multiplier: 2 }]
+            }
+          }
+        },
+        unit: '1M',
+        window: '24h',
+        now: new Date('2026-12-10T06:30:00Z')
+      }
+    })
+
+    expect(wrapper.get('[data-testid="primary-input-price"]').text()).toBe('¥0.12')
+    expect(wrapper.get('[data-testid="primary-output-price"]').text()).toBe('¥0.48')
+    expect(wrapper.text()).toContain('0.4x')
+    expect(wrapper.text()).not.toContain('0.8x')
   })
 
   it('applies the active time multiplier to request-based prices', () => {
@@ -183,7 +303,7 @@ describe('PlazaModelCard', () => {
     expect(wrapper.find('[data-testid="active-time-pricing"]').exists()).toBe(false)
   })
 
-  it('distinguishes USD official prices and shows the CNY conversion', () => {
+  it('shows official USD reference prices in USD only', () => {
     const wrapper = mount(PlazaModelCard, {
       props: {
         card: {
@@ -208,7 +328,7 @@ describe('PlazaModelCard', () => {
     })
 
     expect(wrapper.text()).toContain('$3.00 / $15.00')
-    expect(wrapper.text()).toContain('≈ ¥21.60 / ¥108.00')
+    expect(wrapper.text()).not.toContain('≈ ¥21.60 / ¥108.00')
   })
 
   it('shows CNY official prices directly for domestic providers', () => {
@@ -235,7 +355,7 @@ describe('PlazaModelCard', () => {
       },
     })
 
-    expect(wrapper.text()).toContain('¥1.08 / ¥4.32')
+    expect(wrapper.text()).toContain('¥0.15 / ¥0.60')
     expect(wrapper.text()).not.toContain('$0.15 / $0.60')
   })
 

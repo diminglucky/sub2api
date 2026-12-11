@@ -872,6 +872,22 @@ func configuredChannelMonitorV2GroupIDs(filter service.ChannelMonitorV2Filter, c
 }
 
 func channelMonitorV2ScopedGroupIDs(filter service.ChannelMonitorV2Filter, cfg service.ChannelMonitorV2Config) ([]int64, bool) {
+	if filter.IgnoreConfiguredScope {
+		var groups []int64
+		if filter.RestrictGroups {
+			if len(filter.GroupIDs) > 0 {
+				groups = intersectInt64(filter.GroupIDs, filter.AllowedGroupIDs)
+			} else {
+				groups = append([]int64(nil), filter.AllowedGroupIDs...)
+			}
+			if len(groups) == 0 {
+				return nil, true
+			}
+		} else {
+			groups = append([]int64(nil), filter.GroupIDs...)
+		}
+		return groups, false
+	}
 	groups := append([]int64(nil), cfg.GroupIDs...)
 	if filter.RestrictGroups {
 		if len(groups) > 0 {
@@ -1437,14 +1453,19 @@ func channelMonitorV2WhereWithRollup(filter service.ChannelMonitorV2Filter, cfg 
 func channelMonitorV2Where(filter service.ChannelMonitorV2Filter, cfg service.ChannelMonitorV2Config, alias string) (string, []any) {
 	conditions := []string{alias + ".bucket_start >= $1", alias + ".bucket_start < $2"}
 	args := []any{filter.Start, filter.End}
-	platforms := channelMonitorV2EnabledPlatforms(cfg)
-	if len(filter.Platforms) > 0 {
-		platforms = intersectStrings(platforms, filter.Platforms)
+	var platforms []string
+	if filter.IgnoreConfiguredScope {
+		platforms = append(platforms, filter.Platforms...)
+	} else {
+		platforms = channelMonitorV2EnabledPlatforms(cfg)
+		if len(filter.Platforms) > 0 {
+			platforms = intersectStrings(platforms, filter.Platforms)
+		}
 	}
 	if len(platforms) > 0 {
 		args = append(args, pq.Array(platforms))
 		conditions = append(conditions, fmt.Sprintf("%s.platform = ANY($%d)", alias, len(args)))
-	} else {
+	} else if !filter.IgnoreConfiguredScope {
 		conditions = append(conditions, "FALSE")
 	}
 	groups, groupScopeEmpty := channelMonitorV2ScopedGroupIDs(filter, cfg)

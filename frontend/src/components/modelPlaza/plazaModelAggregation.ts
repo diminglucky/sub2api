@@ -29,6 +29,41 @@ export interface PlazaModelPriceTier {
   label: string
   price: number
 }
+/**
+ * Public cards summarize the best experience across a model's groups:
+ * fastest group average TTFT and highest group average throughput. The
+ * aggregate status and duration remain unchanged.
+ */
+export function resolvePlazaCardPerformance(
+  performance: PlazaModelPerformance | null,
+  performanceByGroup: PlazaModelGroupPerformance[] | undefined,
+  window: PlazaModelPerformance['window'],
+): PlazaModelPerformance | null {
+  const base = performance ?? {
+    window,
+    success_rate: 0,
+    ttft_p50_ms: null,
+    duration_p50_ms: null,
+  }
+  const groups = performanceByGroup ?? []
+  const latencies = groups
+    .map(group => group.ttft_avg_ms ?? group.ttft_p50_ms)
+    .filter((value): value is number => value != null && Number.isFinite(value) && value > 0)
+  const throughputs = groups
+    .map(group => group.avg_tps)
+    .filter((value): value is number => value != null && Number.isFinite(value) && value > 0)
+  if (latencies.length === 0 && throughputs.length === 0) return performance
+
+  const fastestLatency = latencies.length ? Math.min(...latencies) : base.ttft_avg_ms ?? base.ttft_p50_ms
+  const highestThroughput = throughputs.length ? Math.max(...throughputs) : base.avg_tps
+  return {
+    ...base,
+    ttft_avg_ms: fastestLatency ?? null,
+    ttft_p50_ms: fastestLatency ?? null,
+    avg_tps: highestThroughput ?? null,
+  }
+}
+
 
 export interface PlazaActiveTimePricing {
   multiplier: number
@@ -95,25 +130,19 @@ export function normalizePlazaUSDToCNYRate(value: number | null | undefined): nu
     : DEFAULT_PLAZA_USD_TO_CNY_RATE
 }
 
-/** Official catalog values are normalized USD; native CNY quotes are converted back to CNY for display. */
+/** Official catalog values are normalized USD and always converted to CNY for display. */
 export function formatPlazaOfficialPrice(
   value: number | null | undefined,
   official: PlazaOfficialPricing | null | undefined,
-  usdToCnyRate: number | null | undefined,
+  _usdToCnyRate: number | null | undefined,
   scale = 1_000_000,
 ): PlazaOfficialPriceDisplay {
   const currency: PlazaOfficialCurrency = official?.currency === 'CNY' ? 'CNY' : 'USD'
   if (value == null || !Number.isFinite(value)) return { primary: '-', secondary: null, currency }
-  const rate = normalizePlazaUSDToCNYRate(usdToCnyRate)
-  const cnyValue = value * rate
-  if (currency === 'CNY') {
-    return { primary: formatScaledWithSymbol(cnyValue, scale, 2, '¥'), secondary: null, currency }
+  if (currency === 'USD') {
+    return { primary: formatScaledWithSymbol(value, scale, 2, '$'), secondary: null, currency }
   }
-  return {
-    primary: formatScaledWithSymbol(value, scale, 2, '$'),
-    secondary: formatScaledWithSymbol(cnyValue, scale, 2, '¥'),
-    currency,
-  }
+  return { primary: formatScaledWithSymbol(value, scale, 2, '¥'), secondary: null, currency }
 }
 
 export function plazaOfficialPriceCNY(
@@ -195,7 +224,7 @@ export interface PlazaModelCardData {
   cacheReadPricePerToken: number | null
   requestPrice: number | null
   requestPriceTiers: PlazaModelPriceTier[]
-  /** USD → CNY 展示汇率，官方美元价用于人民币换算。 */
+  /** USD → CNY 展示汇率，只用于官方美元参考价换算。 */
   usdToCnyRate?: number
   /** 合并后的逻辑卡片来源模型名，例如图片卡片对应的 1K/2K/4K。 */
   sourceNames: string[]
@@ -449,10 +478,16 @@ export function tokenPriceScale(unit: PlazaTokenUnit): number {
   return unit === '1K' ? 1_000 : 1_000_000
 }
 
-export function formatPlazaTokenPrice(value: number | null | undefined, unit: PlazaTokenUnit): string {
+export function formatPlazaTokenPrice(
+  value: number | null | undefined,
+  unit: PlazaTokenUnit,
+  _usdToCnyRate?: number | null,
+): string {
+  // Configured paid prices are CNY values. The exchange rate applies only to
+  // USD official reference prices, never to the amount users actually pay.
   return formatScaled(value ?? null, tokenPriceScale(unit), 2)
 }
 
-export function formatPlazaRequestPrice(value: number | null | undefined): string {
+export function formatPlazaRequestPrice(value: number | null | undefined, _usdToCnyRate?: number | null): string {
   return formatScaled(value ?? null, 1, 2)
 }

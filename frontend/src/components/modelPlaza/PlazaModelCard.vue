@@ -32,18 +32,18 @@
           <div class="mt-2 grid grid-cols-3 gap-2.5">
             <div class="min-w-0">
               <p class="text-[11px] text-gray-400 dark:text-dark-500">{{ t('modelPlaza.cards.input') }}</p>
-              <p data-testid="primary-input-price" class="mt-1 whitespace-nowrap font-mono text-[13px] font-bold" :class="hasActiveTimePricing ? 'text-amber-700 dark:text-amber-300' : 'text-gray-950 dark:text-white'">{{ formatPlazaTokenPrice(currentInputPrice, unit) }}</p>
-              <span v-if="hasActiveTimePricing" data-testid="base-input-price" class="mt-0.5 block whitespace-nowrap font-mono text-[9px] text-gray-400 line-through decoration-gray-400 decoration-[1.5px] dark:text-dark-500">{{ t('modelPlaza.cards.originalPrice') }} {{ formatPlazaTokenPrice(card.inputPricePerToken, unit) }}</span>
+              <p data-testid="primary-input-price" class="mt-1 whitespace-nowrap font-mono text-[13px] font-bold" :class="hasActiveTimePricing ? 'text-amber-700 dark:text-amber-300' : 'text-gray-950 dark:text-white'">{{ formatPlazaTokenPrice(currentInputPrice, unit, card.usdToCnyRate) }}</p>
+              <span v-if="hasActiveTimePricing" data-testid="base-input-price" class="mt-0.5 block whitespace-nowrap font-mono text-[9px] text-gray-400 line-through decoration-gray-400 decoration-[1.5px] dark:text-dark-500">{{ t('modelPlaza.cards.originalPrice') }} {{ formatPlazaTokenPrice(card.inputPricePerToken, unit, card.usdToCnyRate) }}</span>
             </div>
             <div class="min-w-0">
               <p class="text-[11px] text-gray-400 dark:text-dark-500">{{ t('modelPlaza.cards.output') }}</p>
-              <p data-testid="primary-output-price" class="mt-1 whitespace-nowrap font-mono text-[13px] font-bold" :class="hasActiveTimePricing ? 'text-amber-700 dark:text-amber-300' : 'text-gray-950 dark:text-white'">{{ formatPlazaTokenPrice(currentOutputPrice, unit) }}</p>
-              <span v-if="hasActiveTimePricing" data-testid="base-output-price" class="mt-0.5 block whitespace-nowrap font-mono text-[9px] text-gray-400 line-through decoration-gray-400 decoration-[1.5px] dark:text-dark-500">{{ t('modelPlaza.cards.originalPrice') }} {{ formatPlazaTokenPrice(card.outputPricePerToken, unit) }}</span>
+              <p data-testid="primary-output-price" class="mt-1 whitespace-nowrap font-mono text-[13px] font-bold" :class="hasActiveTimePricing ? 'text-amber-700 dark:text-amber-300' : 'text-gray-950 dark:text-white'">{{ formatPlazaTokenPrice(currentOutputPrice, unit, card.usdToCnyRate) }}</p>
+              <span v-if="hasActiveTimePricing" data-testid="base-output-price" class="mt-0.5 block whitespace-nowrap font-mono text-[9px] text-gray-400 line-through decoration-gray-400 decoration-[1.5px] dark:text-dark-500">{{ t('modelPlaza.cards.originalPrice') }} {{ formatPlazaTokenPrice(card.outputPricePerToken, unit, card.usdToCnyRate) }}</span>
             </div>
             <div class="min-w-0">
               <p class="text-[11px] text-gray-400 dark:text-dark-500">{{ t('modelPlaza.cards.cache') }}</p>
-              <p data-testid="primary-cache-price" class="mt-1 whitespace-nowrap font-mono text-[13px] font-bold" :class="hasActiveTimePricing ? 'text-amber-700 dark:text-amber-300' : 'text-gray-950 dark:text-white'">{{ formatPlazaTokenPrice(currentCacheReadPrice, unit) }}</p>
-              <span v-if="hasActiveTimePricing" data-testid="base-cache-price" class="mt-0.5 block whitespace-nowrap font-mono text-[9px] text-gray-400 line-through decoration-gray-400 decoration-[1.5px] dark:text-dark-500">{{ t('modelPlaza.cards.originalPrice') }} {{ formatPlazaTokenPrice(card.cacheReadPricePerToken, unit) }}</span>
+              <p data-testid="primary-cache-price" class="mt-1 whitespace-nowrap font-mono text-[13px] font-bold" :class="hasActiveTimePricing ? 'text-amber-700 dark:text-amber-300' : 'text-gray-950 dark:text-white'">{{ formatPlazaTokenPrice(currentCacheReadPrice, unit, card.usdToCnyRate) }}</p>
+              <span v-if="hasActiveTimePricing" data-testid="base-cache-price" class="mt-0.5 block whitespace-nowrap font-mono text-[9px] text-gray-400 line-through decoration-gray-400 decoration-[1.5px] dark:text-dark-500">{{ t('modelPlaza.cards.originalPrice') }} {{ formatPlazaTokenPrice(card.cacheReadPricePerToken, unit, card.usdToCnyRate) }}</span>
             </div>
           </div>
         </template>
@@ -51,13 +51,13 @@
           <div v-if="requestPriceTiers.length" class="mt-2 grid gap-2" :class="requestPriceTiers.length > 1 ? 'grid-cols-3' : 'grid-cols-1'">
             <div v-for="tier in requestPriceTiers" :key="tier.label || 'request'" class="min-w-0 rounded-lg bg-gray-50 px-2.5 py-2 dark:bg-dark-950/50">
               <p v-if="tier.label" class="text-[10px] font-medium text-gray-400 dark:text-dark-500">{{ tier.label }}</p>
-              <p class="mt-0.5 whitespace-nowrap font-mono text-[13px] font-bold" :class="hasActiveTimePricing ? 'text-amber-700 dark:text-amber-300' : 'text-gray-950 dark:text-white'">{{ formatPlazaRequestPrice(multiplyPrice(tier.price, activeTimePricing.multiplier)) }}</p>
-              <span v-if="hasActiveTimePricing" class="mt-0.5 block whitespace-nowrap font-mono text-[9px] text-gray-400 line-through decoration-gray-400 decoration-[1.5px] dark:text-dark-500">{{ t('modelPlaza.cards.originalPrice') }} {{ formatPlazaRequestPrice(tier.price) }}</span>
+              <p class="mt-0.5 whitespace-nowrap font-mono text-[13px] font-bold" :class="hasActiveTimePricing ? 'text-amber-700 dark:text-amber-300' : 'text-gray-950 dark:text-white'">{{ formatPlazaRequestPrice(multiplyPrice(tier.price, activeTimePricing.multiplier), card.usdToCnyRate) }}</p>
+              <span v-if="hasActiveTimePricing" class="mt-0.5 block whitespace-nowrap font-mono text-[9px] text-gray-400 line-through decoration-gray-400 decoration-[1.5px] dark:text-dark-500">{{ t('modelPlaza.cards.originalPrice') }} {{ formatPlazaRequestPrice(tier.price, card.usdToCnyRate) }}</span>
             </div>
           </div>
           <template v-else>
-            <p class="mt-2 whitespace-nowrap font-mono text-lg font-bold" :class="hasActiveTimePricing ? 'text-amber-700 dark:text-amber-300' : 'text-gray-950 dark:text-white'">{{ formatPlazaRequestPrice(multiplyPrice(card.requestPrice, activeTimePricing.multiplier)) }}</p>
-            <span v-if="hasActiveTimePricing" class="mt-0.5 block whitespace-nowrap font-mono text-[9px] text-gray-400 line-through decoration-gray-400 decoration-[1.5px] dark:text-dark-500">{{ t('modelPlaza.cards.originalPrice') }} {{ formatPlazaRequestPrice(card.requestPrice) }}</span>
+            <p class="mt-2 whitespace-nowrap font-mono text-lg font-bold" :class="hasActiveTimePricing ? 'text-amber-700 dark:text-amber-300' : 'text-gray-950 dark:text-white'">{{ formatPlazaRequestPrice(multiplyPrice(card.requestPrice, activeTimePricing.multiplier), card.usdToCnyRate) }}</p>
+            <span v-if="hasActiveTimePricing" class="mt-0.5 block whitespace-nowrap font-mono text-[9px] text-gray-400 line-through decoration-gray-400 decoration-[1.5px] dark:text-dark-500">{{ t('modelPlaza.cards.originalPrice') }} {{ formatPlazaRequestPrice(card.requestPrice, card.usdToCnyRate) }}</span>
           </template>
         </template>
       </div>
@@ -100,7 +100,7 @@
     </div>
 
     <div class="mt-4 border-t border-gray-100 pt-3 dark:border-dark-800">
-      <PlazaModelPerformanceStrip :performance="card.performance" :window="window">
+      <PlazaModelPerformanceStrip :performance="displayPerformance" :window="window">
         <div class="flex shrink-0 items-center gap-1 text-[11px] text-gray-400 dark:text-dark-500">
           <button type="button" class="inline-flex items-center gap-0.5 font-medium text-gray-600 transition hover:text-primary-600 dark:text-dark-300 dark:hover:text-primary-300" @click.stop="$emit('open', card.key)">
             {{ t('modelPlaza.cards.details') }}
@@ -127,7 +127,7 @@ import {
   formatPlazaRate,
   formatPlazaRequestPrice,
   formatPlazaTokenPrice,
-  plazaOfficialPriceCNY,
+  resolvePlazaCardPerformance,
   resolvePlazaTimePricing,
   type PlazaModelCardData,
   type PlazaTokenUnit,
@@ -146,6 +146,7 @@ const { t } = useI18n()
 const { copyToClipboard } = useClipboard()
 
 const platformLabel = computed(() => platformDisplayName(props.card.platform))
+const displayPerformance = computed(() => resolvePlazaCardPerformance(props.card.performance, props.card.performanceByGroup, props.window))
 const requestPriceTiers = computed(() => props.card.requestPriceTiers ?? [])
 const timePeriods = computed(() => props.card.model?.time_pricing?.periods ?? [])
 const activeTimePricing = computed(() => resolvePlazaTimePricing(props.card.model?.time_pricing, props.now))
@@ -153,7 +154,7 @@ const hasActiveTimePricing = computed(() => activeTimePricing.value.multiplier !
 const currentInputPrice = computed(() => multiplyPrice(props.card.inputPricePerToken, activeTimePricing.value.multiplier))
 const currentOutputPrice = computed(() => multiplyPrice(props.card.outputPricePerToken, activeTimePricing.value.multiplier))
 const currentCacheReadPrice = computed(() => multiplyPrice(props.card.cacheReadPricePerToken, activeTimePricing.value.multiplier))
-const currentEffectiveRate = computed(() => props.card.effectiveRate * activeTimePricing.value.multiplier)
+const currentEffectiveRate = computed(() => props.card.effectiveRate)
 const billingLabel = computed(() => {
   switch (props.card.billingMode) {
     case 'image': return t('modelPlaza.cards.billingImage')
@@ -183,8 +184,8 @@ const savingsPercent = computed(() => {
   const official = props.card.model?.official_pricing
   if (!official || props.card.billingMode !== 'token') return null
   const pairs = [
-    [currentInputPrice.value, plazaOfficialPriceCNY(official.input_price, props.card.usdToCnyRate)],
-    [currentOutputPrice.value, plazaOfficialPriceCNY(official.output_price, props.card.usdToCnyRate)]
+    [currentInputPrice.value, official.input_price],
+    [currentOutputPrice.value, official.output_price]
   ] as Array<[number | null, number | null]>
   const ratios = pairs
     .filter((pair): pair is [number, number] => pair[0] != null && pair[1] != null && pair[0] > 0 && pair[1] > 0)
@@ -212,12 +213,12 @@ function formatTimeWindow(period: { start_time: string; end_time: string }): str
 function periodPriceSummary(period: { multiplier: number }): string {
   if (props.card.billingMode === 'token') {
     return [
-      formatPlazaTokenPrice(multiplyPrice(props.card.inputPricePerToken, period.multiplier), props.unit),
-      formatPlazaTokenPrice(multiplyPrice(props.card.outputPricePerToken, period.multiplier), props.unit),
-      formatPlazaTokenPrice(multiplyPrice(props.card.cacheReadPricePerToken, period.multiplier), props.unit)
+      formatPlazaTokenPrice(multiplyPrice(props.card.inputPricePerToken, period.multiplier), props.unit, props.card.usdToCnyRate),
+      formatPlazaTokenPrice(multiplyPrice(props.card.outputPricePerToken, period.multiplier), props.unit, props.card.usdToCnyRate),
+      formatPlazaTokenPrice(multiplyPrice(props.card.cacheReadPricePerToken, period.multiplier), props.unit, props.card.usdToCnyRate)
     ].join(' / ')
   }
-  return formatPlazaRequestPrice(multiplyPrice(props.card.requestPrice, period.multiplier)) + ' ' + unitBadgeLabel.value
+  return formatPlazaRequestPrice(multiplyPrice(props.card.requestPrice, period.multiplier), props.card.usdToCnyRate) + ' ' + unitBadgeLabel.value
 }
 
 function multiplyPrice(value: number | null, multiplier: number): number | null {

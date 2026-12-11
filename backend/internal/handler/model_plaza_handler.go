@@ -135,6 +135,7 @@ type modelPlazaGroupPerformance struct {
 	GroupID             int64                        `json:"group_id"`
 	Window              string                       `json:"window"`
 	SuccessRate         float64                      `json:"success_rate"`
+	TTFTAvgMs           *float64                     `json:"ttft_avg_ms,omitempty"`
 	TTFTP50Ms           *int64                       `json:"ttft_p50_ms"`
 	DurationP50Ms       *int64                       `json:"duration_p50_ms"`
 	AvgTPS              *float64                     `json:"avg_tps,omitempty"`
@@ -144,6 +145,7 @@ type modelPlazaGroupPerformance struct {
 type modelPlazaPerformance struct {
 	Window              string                       `json:"window"`
 	SuccessRate         float64                      `json:"success_rate"`
+	TTFTAvgMs           *float64                     `json:"ttft_avg_ms,omitempty"`
 	TTFTP50Ms           *int64                       `json:"ttft_p50_ms"`
 	DurationP50Ms       *int64                       `json:"duration_p50_ms"`
 	AvgTPS              *float64                     `json:"avg_tps,omitempty"`
@@ -190,6 +192,16 @@ func modelPlazaVisibleGroupIDs(groups []modelPlazaGroup) []int64 {
 }
 
 func (h *ModelPlazaHandler) userModelPerformance(ctx context.Context, groups []modelPlazaGroup, window string) []service.ChannelMonitorV2UserModelRow {
+	rows := h.loadUserModelPerformanceWindow(ctx, groups, window)
+	if window == modelPlazaPerformanceWindow24h {
+		for _, candidateWindow := range []string{"1h", "12h"} {
+			mergeLowestWindowTTFT(rows, h.loadUserModelPerformanceWindow(ctx, groups, candidateWindow))
+		}
+	}
+	return rows
+}
+
+func (h *ModelPlazaHandler) loadUserModelPerformanceWindow(ctx context.Context, groups []modelPlazaGroup, window string) []service.ChannelMonitorV2UserModelRow {
 	if h == nil || h.monitorService == nil {
 		return nil
 	}
@@ -219,6 +231,7 @@ func (h *ModelPlazaHandler) userModelPerformance(ctx context.Context, groups []m
 	filter.Bucket = time.Hour
 	filter.RestrictGroups = true
 	filter.AllowedGroupIDs = groupIDs
+	filter.IgnoreConfiguredScope = true
 	rows, err := h.monitorService.UserModels(ctx, filter)
 	if err != nil {
 		if !errors.Is(err, service.ErrChannelMonitorDisabled) {
@@ -231,6 +244,48 @@ func (h *ModelPlazaHandler) userModelPerformance(ctx context.Context, groups []m
 		rows:      rows,
 	})
 	return rows
+}
+
+func mergeLowestWindowTTFT(target, candidate []service.ChannelMonitorV2UserModelRow) {
+	if len(target) == 0 || len(candidate) == 0 {
+		return
+	}
+	targetByModel := make(map[string]*service.ChannelMonitorV2UserModelRow, len(target))
+	for i := range target {
+		targetByModel[modelPlazaModelKey(target[i].Platform, target[i].Model)] = &target[i]
+	}
+	for i := range candidate {
+		candidateRow := &candidate[i]
+		targetRow := targetByModel[modelPlazaModelKey(candidateRow.Platform, candidateRow.Model)]
+		if targetRow == nil {
+			continue
+		}
+		mergeLowerLatency(&targetRow.Metrics.TTFT, candidateRow.Metrics.TTFT)
+		groupsByID := make(map[int64]*service.ChannelMonitorV2UserModelGroupMetrics, len(targetRow.GroupMetrics))
+		for j := range targetRow.GroupMetrics {
+			groupsByID[targetRow.GroupMetrics[j].GroupID] = &targetRow.GroupMetrics[j]
+		}
+		for j := range candidateRow.GroupMetrics {
+			candidateGroup := &candidateRow.GroupMetrics[j]
+			if targetGroup := groupsByID[candidateGroup.GroupID]; targetGroup != nil {
+				mergeLowerLatency(&targetGroup.Metrics.TTFT, candidateGroup.Metrics.TTFT)
+			}
+		}
+	}
+}
+
+func mergeLowerLatency(target *service.ChannelMonitorV2Latency, candidate service.ChannelMonitorV2Latency) {
+	if target == nil {
+		return
+	}
+	if candidate.AvgMs != nil && (target.AvgMs == nil || *candidate.AvgMs < *target.AvgMs) {
+		value := *candidate.AvgMs
+		target.AvgMs = &value
+	}
+	if candidate.P50Ms != nil && (target.P50Ms == nil || *candidate.P50Ms < *target.P50Ms) {
+		value := *candidate.P50Ms
+		target.P50Ms = &value
+	}
 }
 
 func buildModelPlazaSummaries(
@@ -276,7 +331,7 @@ func buildModelPlazaSummaries(
 		summary := byModel[key].summary
 		sort.Slice(summary.GroupIDs, func(i, j int) bool { return summary.GroupIDs[i] < summary.GroupIDs[j] })
 		if row, ok := performanceByModel[key]; ok {
-			if row.Metrics.TTFT.P50Ms != nil || row.Metrics.Duration.P50Ms != nil || row.Metrics.SuccessRate > 0 || row.AvgTPS != nil || len(row.RecentSuccessSeries) > 0 {
+			if row.Metrics.TTFT.AvgMs != nil || row.Metrics.TTFT.P50Ms != nil || row.Metrics.Duration.P50Ms != nil || row.Metrics.SuccessRate > 0 || row.AvgTPS != nil || len(row.RecentSuccessSeries) > 0 {
 				summary.Performance = plazaPerformanceFromUserRow(row, window)
 			}
 			if len(row.GroupMetrics) > 0 {
@@ -294,6 +349,7 @@ func buildModelPlazaSummaries(
 						GroupID:             groupRow.GroupID,
 						Window:              perf.Window,
 						SuccessRate:         perf.SuccessRate,
+						TTFTAvgMs:           perf.TTFTAvgMs,
 						TTFTP50Ms:           perf.TTFTP50Ms,
 						DurationP50Ms:       perf.DurationP50Ms,
 						AvgTPS:              perf.AvgTPS,
@@ -321,6 +377,7 @@ func plazaPerformanceFromUserRow(row service.ChannelMonitorV2UserModelRow, windo
 	return &modelPlazaPerformance{
 		Window:              window,
 		SuccessRate:         row.Metrics.SuccessRate,
+		TTFTAvgMs:           row.Metrics.TTFT.AvgMs,
 		TTFTP50Ms:           row.Metrics.TTFT.P50Ms,
 		DurationP50Ms:       row.Metrics.Duration.P50Ms,
 		AvgTPS:              row.AvgTPS,

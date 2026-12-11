@@ -96,6 +96,9 @@ export interface PlazaModelSuccessRatePoint {
 export interface PlazaModelPerformance {
   window: PlazaPerformanceWindow
   success_rate: number
+  /** Request-weighted average TTFT across the selected hourly window. */
+  ttft_avg_ms?: number | null
+  /** Histogram P50 used only as a fallback when avg TTFT is unavailable. */
   ttft_p50_ms: number | null
   duration_p50_ms: number | null
   avg_tps?: number | null

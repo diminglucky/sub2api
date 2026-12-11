@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { buildPlazaModelCards, comparePlazaModelsByRecency, formatPlazaOfficialPrice, formatPlazaRate, formatPlazaTokenPrice, resolvePlazaTimePricing } from '../plazaModelAggregation'
+import { buildPlazaModelCards, comparePlazaModelsByRecency, formatPlazaOfficialPrice, formatPlazaRate, formatPlazaRequestPrice, formatPlazaTokenPrice, resolvePlazaTimePricing } from '../plazaModelAggregation'
 import type { ModelPlazaGroup, ModelPlazaResponse, PlazaModel } from '@/api/modelPlaza'
 
 function model(name: string, platform: string, input: number, output: number): PlazaModel {
@@ -180,13 +180,13 @@ describe('plazaModelAggregation', () => {
     expect(formatPlazaRate(0.4 * 2)).toBe('0.8')
   })
 
-  it('formats USD and CNY official reference prices with exchange rate', () => {
+  it('formats official reference prices in their native currencies', () => {
     const usd = formatPlazaOfficialPrice(3e-6, { currency: 'USD', input_price: 3e-6, output_price: null, cache_write_price: null, cache_read_price: null }, 7.2)
     expect(usd.primary).toBe('$3.00')
-    expect(usd.secondary).toBe('¥21.60')
+    expect(usd.secondary).toBeNull()
 
     const cny = formatPlazaOfficialPrice(0.15e-6, { currency: 'CNY', input_price: 0.15e-6, output_price: null, cache_write_price: null, cache_read_price: null }, 7.2)
-    expect(cny.primary).toBe('¥1.08')
+    expect(cny.primary).toBe('¥0.15')
     expect(cny.secondary).toBeNull()
   })
 
@@ -219,6 +219,8 @@ describe('plazaModelAggregation', () => {
   it('formats token prices per 1M and 1K', () => {
     expect(formatPlazaTokenPrice(3e-6, '1M')).toBe('¥3.00')
     expect(formatPlazaTokenPrice(3e-6, '1K')).toBe('¥0.003')
+    expect(formatPlazaTokenPrice(3e-6, '1M', 7.2)).toBe('¥3.00')
+    expect(formatPlazaRequestPrice(0.08, 7.2)).toBe('¥0.08')
     expect(formatPlazaTokenPrice(null, '1M')).toBe('-')
   })
 })

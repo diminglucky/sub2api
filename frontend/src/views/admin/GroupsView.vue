@@ -931,7 +931,7 @@
           </div>
           <div class="grid grid-cols-3 gap-3">
             <div>
-              <label class="input-label">1K ($)</label>
+              <label class="input-label">1K (¥)</label>
               <input
                 v-model.number="createForm.image_price_1k"
                 type="number"
@@ -942,7 +942,7 @@
               />
             </div>
             <div>
-              <label class="input-label">2K ($)</label>
+              <label class="input-label">2K (¥)</label>
               <input
                 v-model.number="createForm.image_price_2k"
                 type="number"
@@ -953,7 +953,7 @@
               />
             </div>
             <div>
-              <label class="input-label">4K ($)</label>
+              <label class="input-label">4K (¥)</label>
               <input
                 v-model.number="createForm.image_price_4k"
                 type="number"
@@ -2527,7 +2527,7 @@
           </div>
           <div class="grid grid-cols-3 gap-3">
             <div>
-              <label class="input-label">1K ($)</label>
+              <label class="input-label">1K (¥)</label>
               <input
                 v-model.number="editForm.image_price_1k"
                 type="number"
@@ -2538,7 +2538,7 @@
               />
             </div>
             <div>
-              <label class="input-label">2K ($)</label>
+              <label class="input-label">2K (¥)</label>
               <input
                 v-model.number="editForm.image_price_2k"
                 type="number"
@@ -2549,7 +2549,7 @@
               />
             </div>
             <div>
-              <label class="input-label">4K ($)</label>
+              <label class="input-label">4K (¥)</label>
               <input
                 v-model.number="editForm.image_price_4k"
                 type="number"

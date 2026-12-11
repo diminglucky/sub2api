@@ -654,7 +654,8 @@ func (s *ModelPlazaService) lookupOfficialPricing(ctx context.Context, platform,
 }
 
 func plazaOfficialPricingCurrency(platform string) string {
-	if domain.IsCNProviderPlatform(strings.ToLower(strings.TrimSpace(platform))) {
+	normalized := strings.ToLower(strings.TrimSpace(platform))
+	if domain.IsCNProviderPlatform(normalized) {
 		return "CNY"
 	}
 	return "USD"

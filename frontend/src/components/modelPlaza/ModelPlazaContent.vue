@@ -162,7 +162,7 @@ import PlazaPricingToolbar from './PlazaPricingToolbar.vue'
 import type { ModelPlazaResponse, PlazaPerformanceWindow } from '@/api/modelPlaza'
 import { platformDisplayName } from '@/constants/platformCatalog'
 import { useAuthStore } from '@/stores/auth'
-import { buildPlazaModelCards, comparePlazaModelsByRecency, resolvePlazaTimePricing, type PlazaBillingFilter, type PlazaModelCardData, type PlazaSortOption, type PlazaTokenUnit, type PlazaViewMode } from './plazaModelAggregation'
+import { buildPlazaModelCards, comparePlazaModelsByRecency, resolvePlazaCardPerformance, resolvePlazaTimePricing, type PlazaBillingFilter, type PlazaModelCardData, type PlazaSortOption, type PlazaTokenUnit, type PlazaViewMode } from './plazaModelAggregation'
 
 const props = defineProps<{
   response: ModelPlazaResponse | null
@@ -235,10 +235,15 @@ const sortedCards = computed(() => {
     case 'output_asc': return cards.sort((a, b) => price(currentCardOutputPrice(a)) - price(currentCardOutputPrice(b)))
     case 'output_desc': return cards.sort((a, b) => price(currentCardOutputPrice(b)) - price(currentCardOutputPrice(a)))
     case 'success_desc': return cards.sort((a, b) => (b.performance?.success_rate ?? -1) - (a.performance?.success_rate ?? -1))
-    case 'ttft_asc': return cards.sort((a, b) => (a.performance?.ttft_p50_ms ?? Number.POSITIVE_INFINITY) - (b.performance?.ttft_p50_ms ?? Number.POSITIVE_INFINITY))
+    case 'ttft_asc': return cards.sort((a, b) => cardBestTTFT(a) - cardBestTTFT(b))
     default: return cards.sort(comparePlazaModelsByRecency)
   }
 })
+function cardBestTTFT(card: PlazaModelCardData): number {
+  const performance = resolvePlazaCardPerformance(card.performance, card.performanceByGroup, card.performance?.window ?? props.performanceWindow)
+  return performance?.ttft_avg_ms ?? performance?.ttft_p50_ms ?? Number.POSITIVE_INFINITY
+}
+
 const quickPlatformOptions = computed(() => {
   const platforms = new Map<string, { count: number; minRate: number }>()
   for (const card of scopedCards.value) {
@@ -290,7 +295,7 @@ function currentCardMultiplier(card: PlazaModelCardData): number {
   return resolvePlazaTimePricing(card.model?.time_pricing, pricingNow.value).multiplier
 }
 function currentCardRate(card: PlazaModelCardData): number {
-  return card.effectiveRate * currentCardMultiplier(card)
+  return card.effectiveRate
 }
 function currentCardInputPrice(card: PlazaModelCardData): number | null {
   return card.inputPricePerToken == null ? null : card.inputPricePerToken * currentCardMultiplier(card)

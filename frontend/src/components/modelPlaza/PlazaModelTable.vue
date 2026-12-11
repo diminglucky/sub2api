@@ -31,7 +31,7 @@
           <td class="px-3 py-3 font-mono text-xs text-gray-700 dark:text-dark-200">{{ outputPrice(row) }}</td>
           <td v-if="!row.period" class="px-3 py-3 text-xs font-medium" :class="successClass(row.card)">{{ row.card.performance ? (row.card.performance.success_rate * 100).toFixed(2) + '%' : '-' }}</td>
           <td v-else class="px-3 py-3 text-xs text-gray-300 dark:text-dark-600">—</td>
-          <td v-if="!row.period" class="px-3 py-3 font-mono text-xs text-gray-600 dark:text-dark-300">{{ formatLatency(row.card.performance?.ttft_p50_ms) }}</td>
+          <td v-if="!row.period" class="px-3 py-3 font-mono text-xs text-gray-600 dark:text-dark-300">{{ formatLatency(cardPerformance(row.card)?.ttft_avg_ms ?? cardPerformance(row.card)?.ttft_p50_ms) }}</td>
           <td v-else class="px-3 py-3 text-xs text-gray-300 dark:text-dark-600">—</td>
           <td v-if="!row.period" class="px-3 py-3 font-mono text-xs text-gray-600 dark:text-dark-300">{{ formatLatency(row.card.performance?.duration_p50_ms) }}</td>
           <td v-else class="px-3 py-3 text-xs text-gray-300 dark:text-dark-600">—</td>
@@ -53,7 +53,7 @@ import PlatformIcon from '@/components/common/PlatformIcon.vue'
 import type { GroupPlatform } from '@/types'
 import type { PlazaTimePricingPeriod } from '@/api/modelPlaza'
 import type { PlazaModelCardData, PlazaTokenUnit } from './plazaModelAggregation'
-import { formatPlazaRequestPrice, formatPlazaTokenPrice, resolvePlazaTimePricing } from './plazaModelAggregation'
+import { formatPlazaRequestPrice, formatPlazaTokenPrice, resolvePlazaCardPerformance, resolvePlazaTimePricing } from './plazaModelAggregation'
 
 const props = withDefaults(defineProps<{ cards: PlazaModelCardData[]; unit: PlazaTokenUnit; now?: Date }>(), { now: () => new Date() })
 defineEmits<{ open: [key: string] }>()
@@ -77,6 +77,10 @@ function isActiveTimePeriod(row: TableRow): boolean {
     active.multiplier === row.period.multiplier
 }
 
+function cardPerformance(card: PlazaModelCardData) {
+  return resolvePlazaCardPerformance(card.performance, card.performanceByGroup, card.performance?.window ?? '24h')
+}
+
 function formatLatency(ms: number | null | undefined): string {
   if (ms == null) return '-'
   return ms >= 1000 ? (ms / 1000).toFixed(1) + 's' : Math.round(ms) + ' ms'
@@ -84,17 +88,17 @@ function formatLatency(ms: number | null | undefined): string {
 function inputPrice(row: TableRow): string {
   const card = row.card
   if (card.billingMode !== 'token') return requestPriceSummary(card, row.period)
-  return formatPlazaTokenPrice(multiply(card.inputPricePerToken, row.period?.multiplier), props.unit)
+  return formatPlazaTokenPrice(multiply(card.inputPricePerToken, row.period?.multiplier), props.unit, card.usdToCnyRate)
 }
 function outputPrice(row: TableRow): string {
   if (row.card.billingMode !== 'token') return '-'
-  return formatPlazaTokenPrice(multiply(row.card.outputPricePerToken, row.period?.multiplier), props.unit)
+  return formatPlazaTokenPrice(multiply(row.card.outputPricePerToken, row.period?.multiplier), props.unit, row.card.usdToCnyRate)
 }
 function requestPriceSummary(card: PlazaModelCardData, period: PlazaTimePricingPeriod | null): string {
   const multiplier = period?.multiplier ?? 1
   const tiers = card.requestPriceTiers.filter(tier => tier.label)
-  if (!tiers.length) return formatPlazaRequestPrice(multiply(card.requestPrice, multiplier))
-  return tiers.map(tier => tier.label + ' ' + formatPlazaRequestPrice(tier.price * multiplier)).join(' · ')
+  if (!tiers.length) return formatPlazaRequestPrice(multiply(card.requestPrice, multiplier), card.usdToCnyRate)
+  return tiers.map(tier => tier.label + ' ' + formatPlazaRequestPrice(tier.price * multiplier, card.usdToCnyRate)).join(' · ')
 }
 function multiply(value: number | null, multiplier = 1): number | null {
   return value == null ? null : value * multiplier

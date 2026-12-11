@@ -140,6 +140,21 @@ func TestChannelMonitorV2WhereRejectsOrdinaryViewerWithNoAllowedGroups(t *testin
 	require.NotContains(t, where, "m.group_id = ANY")
 }
 
+func TestChannelMonitorV2WherePublicCatalogScopeUsesVisibleGroupsWithoutConfiguredPlatformFilter(t *testing.T) {
+	filter := service.ChannelMonitorV2Filter{
+		Start: time.Unix(1, 0), End: time.Unix(2, 0),
+		AllowedGroupIDs: []int64{46, 58, 59}, RestrictGroups: true,
+		IgnoreConfiguredScope: true,
+	}
+	cfg := service.ChannelMonitorV2Config{
+		Platforms: []service.ChannelMonitorV2PlatformConfig{{Platform: "openai", Enabled: true}},
+		GroupIDs:  []int64{2, 4, 8, 9},
+	}
+	where, args := channelMonitorV2Where(filter, cfg, "m")
+	require.NotContains(t, where, "m.platform = ANY")
+	require.Contains(t, where, "m.group_id = ANY($3)")
+	require.Equal(t, pq.Array([]int64{46, 58, 59}), args[2])
+}
 func TestChannelMonitorV2CatalogKeepsViewerScopeWhileIgnoringPickerFilters(t *testing.T) {
 	filter := service.ChannelMonitorV2Filter{
 		Platforms: []string{"openai"}, GroupIDs: []int64{9}, Models: []string{"gpt-5"},
@@ -484,7 +499,7 @@ func TestChannelMonitorV2CatalogFilterClearsMultiSelectDimensions(t *testing.T) 
 	require.Equal(t, []int64{3}, configuredChannelMonitorV2GroupIDs(filter, cfg))
 }
 
-func TestChannelMonitorV2GetUserModelsUsesNonAdminUserRollups(t *testing.T) {
+func TestChannelMonitorV2GetUserModelsUsesWindowWeightedLatency(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
@@ -526,6 +541,8 @@ func TestChannelMonitorV2GetUserModelsUsesNonAdminUserRollups(t *testing.T) {
 	require.Len(t, rows, 1)
 	require.InDelta(t, 0.99, rows[0].Metrics.SuccessRate, 0.0001)
 	require.Equal(t, int64(1000), *rows[0].Metrics.TTFT.P50Ms)
+	require.NotNil(t, rows[0].Metrics.TTFT.AvgMs)
+	require.InDelta(t, 850.0, *rows[0].Metrics.TTFT.AvgMs, 0.0001)
 	require.Equal(t, int64(15000), *rows[0].Metrics.Duration.P50Ms)
 	require.Zero(t, rows[0].Metrics.RequestCount)
 	require.Zero(t, rows[0].Metrics.TTFT.SampleCount)
@@ -536,6 +553,8 @@ func TestChannelMonitorV2GetUserModelsUsesNonAdminUserRollups(t *testing.T) {
 	require.InDelta(t, 0.99, *rows[0].RecentSuccessSeries[0].SuccessRate, 0.0001)
 	require.Len(t, rows[0].GroupMetrics, 2)
 	require.Equal(t, int64(60), rows[0].GroupMetrics[0].GroupID)
+	require.NotNil(t, rows[0].GroupMetrics[0].Metrics.TTFT.AvgMs)
+	require.InDelta(t, 800.0, *rows[0].GroupMetrics[0].Metrics.TTFT.AvgMs, 0.0001)
 	require.InDelta(t, 500.0/501.0, rows[0].GroupMetrics[0].Metrics.SuccessRate, 0.0001)
 	require.Len(t, rows[0].GroupMetrics[0].RecentSuccessSeries, 1)
 	require.InDelta(t, 0.98, *rows[0].GroupMetrics[0].RecentSuccessSeries[0].SuccessRate, 0.0001)
